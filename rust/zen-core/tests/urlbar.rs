@@ -87,3 +87,34 @@ fn site_search_normalizes_encodes_and_prioritizes_matches() {
     ));
     assert!(match_site_search("hello", "youtube.com/watch", &sites, &engines).is_none());
 }
+
+#[test]
+fn action_fuzzy_scoring_prioritizes_exact_and_prefix() {
+    use zen_core::urlbar::{
+        EXACT_MATCH_SCORE, PREFIX_MATCH_SCORE, calculate_fuzzy_score, score_action_match,
+    };
+
+    assert_eq!(calculate_fuzzy_score("", "abc"), 0);
+    assert_eq!(calculate_fuzzy_score("abc", ""), 0);
+    assert_eq!(
+        calculate_fuzzy_score("Close Tab", "close tab"),
+        EXACT_MATCH_SCORE
+    );
+    assert_eq!(
+        calculate_fuzzy_score("Close Tab Now", "close tab"),
+        PREFIX_MATCH_SCORE + 9
+    );
+    assert!(
+        calculate_fuzzy_score("Close Tab", "close tab")
+            > calculate_fuzzy_score("Reopen Closed Tab", "close tab")
+    );
+    assert_eq!(score_action_match("Settings", "", true), 100);
+    assert_eq!(score_action_match("Settings", "", false), 0);
+    // Short fuzzy match passes prefixed threshold (>30) but not unprefixed (>92).
+    let short_fuzzy = calculate_fuzzy_score("Open Settings", "st");
+    assert!(short_fuzzy > 0 && short_fuzzy <= 92);
+    assert_eq!(score_action_match("Open Settings", "st", false), 0);
+    // A word-start two-char match ("o"+"s") scores 25+25-pen; verify threshold cutoff directly.
+    assert!(score_action_match("a b", "ab", true) > 30);
+    assert_eq!(score_action_match("a b", "ab", false), 0);
+}

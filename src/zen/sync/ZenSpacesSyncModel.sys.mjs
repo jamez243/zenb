@@ -4,6 +4,7 @@
 
 import { JSONFile } from "resource://gre/modules/JSONFile.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -67,9 +68,6 @@ const BUILTIN_CONTAINERS = Object.freeze({
 const STORE_FILE_NAME = "zen-spaces-sync.json";
 const STORE_VERSION = 1;
 
-// Everything setIcon accepts without a loading principal.
-const LOCAL_ICON_PROTOCOLS = ["data:", "chrome:", "about:", "resource:"];
-
 /**
  * Normalizes a tab icon for syncing. The image attribute can hold a
  * moz-remote-image: wrapper around the actual (svg data:) favicon, carrying
@@ -81,34 +79,7 @@ const LOCAL_ICON_PROTOCOLS = ["data:", "chrome:", "about:", "resource:"];
  * @returns {string}
  */
 export function syncableIconUrl(icon) {
-  if (!icon || typeof icon !== "string") {
-    return "";
-  }
-  if (icon.startsWith("moz-remote-image:")) {
-    try {
-      const uri = Services.io.newURI(icon);
-      icon = new URLSearchParams(uri.query).get("url") || "";
-    } catch (e) {
-      return "";
-    }
-  }
-  return LOCAL_ICON_PROTOCOLS.some(protocol => icon.startsWith(protocol))
-    ? icon
-    : "";
-}
-
-function sortedClone(value) {
-  if (Array.isArray(value)) {
-    return value.map(sortedClone);
-  }
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value).sort()) {
-      out[key] = sortedClone(value[key]);
-    }
-    return out;
-  }
-  return value === undefined ? null : value;
+  return typeof icon === "string" ? zenRust("syncIconUrl", { icon }) : "";
 }
 
 /**
@@ -118,7 +89,8 @@ function sortedClone(value) {
  * @param {object} value
  */
 export function canonicalJSON(value) {
-  return JSON.stringify(sortedClone(value));
+  const rawJson = JSON.stringify(value, (_, v) => (v === undefined ? null : v));
+  return zenRust("syncCanonicalJson", { rawJson });
 }
 
 /**
@@ -130,16 +102,11 @@ export function canonicalJSON(value) {
  * @param {object} data
  * @returns {string} base64 SHA-256 of the canonical record payload.
  */
-const textEncoder = new TextEncoder();
-
 export function recordDigest(kind, data) {
-  const hasher = Cc["@mozilla.org/security/hash;1"].createInstance(
-    Ci.nsICryptoHash
+  const rawDataJson = JSON.stringify(data, (_, v) =>
+    v === undefined ? null : v
   );
-  hasher.init(Ci.nsICryptoHash.SHA256);
-  const bytes = textEncoder.encode(canonicalJSON({ kind, data }));
-  hasher.update(bytes, bytes.length);
-  return hasher.finish(/* base64 = */ true);
+  return zenRust("syncRecordDigest", { kind, rawDataJson });
 }
 
 /**
@@ -831,31 +798,32 @@ class nsZenSpacesSyncModel {
       return {};
     }
     const uploaded = this.#data().uploaded;
-    const current = this.#digestAll();
-    const pending = this.#pendingIds();
+    const current = Object.fromEntries(this.#digestAll());
+    const pending = [...this.#pendingIds()];
     const stamp = this.#appliedStampNow();
+    const appliedAtStamp = [];
+    for (const [id, s] of this.#appliedStamp) {
+      if (s === stamp) {
+        appliedAtStamp.push(id);
+      }
+    }
+    const changedIds = zenRust("syncDiff", {
+      uploaded,
+      current,
+      pending,
+      appliedAtStamp,
+    });
     const now = Date.now() / 1000;
     const changes = {};
-    for (const [id, digest] of current) {
-      if (uploaded[id] !== digest && this.#appliedStamp.get(id) !== stamp) {
-        changes[id] = now;
-      }
+    for (const id of changedIds) {
+      changes[id] = now;
     }
-    for (const id of Object.keys(uploaded)) {
-      if (
-        !current.has(id) &&
-        !pending.has(id) &&
-        this.#appliedStamp.get(id) !== stamp
-      ) {
-        changes[id] = now;
-      }
-    }
-    if (lazy.syncDebug && Object.keys(changes).length) {
+    if (lazy.syncDebug && changedIds.length) {
       const map = this.projections();
       syncLog(
         "outgoing diff:",
-        Object.keys(changes).map(id =>
-          current.has(id) ? `${map.get(id)?.kind} ${id}` : `TOMBSTONE ${id}`
+        changedIds.map(id =>
+          id in current ? `${map.get(id)?.kind} ${id}` : `TOMBSTONE ${id}`
         )
       );
     }
@@ -863,28 +831,7 @@ class nsZenSpacesSyncModel {
   }
 
   hasPendingChanges() {
-    if (!this.#sidebarReady()) {
-      return false;
-    }
-    const uploaded = this.#data().uploaded;
-    const current = this.#digestAll();
-    const pending = this.#pendingIds();
-    const stamp = this.#appliedStampNow();
-    for (const [id, digest] of current) {
-      if (uploaded[id] !== digest && this.#appliedStamp.get(id) !== stamp) {
-        return true;
-      }
-    }
-    for (const id of Object.keys(uploaded)) {
-      if (
-        !current.has(id) &&
-        !pending.has(id) &&
-        this.#appliedStamp.get(id) !== stamp
-      ) {
-        return true;
-      }
-    }
-    return false;
+    return Object.keys(this.computeChangedIDs()).length > 0;
   }
 
   /**

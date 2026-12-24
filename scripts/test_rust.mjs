@@ -5,6 +5,7 @@
 // Exercise the real Gecko adapters against the release WebAssembly artifact.
 // This harness supplies only the platform imports used by the pure tests.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
@@ -84,8 +85,15 @@ globalThis.IOUtils = {
   async remove(path) {
     jsonFiles.delete(path);
   },
+  async exists() {
+    return false;
+  },
+  async makeDirectory() {},
+  async readUTF8() {
+    return "";
+  },
 };
-globalThis.AppConstants = { platform: "linux" };
+globalThis.AppConstants = { platform: "linux", MOZ_MOZILLA_API_KEY: "test" };
 globalThis.window = {
   addEventListener() {},
   matchMedia: query => ({ matches: query.includes("linux") }),
@@ -120,12 +128,17 @@ class PropertyBag extends Map {
 globalThis.Ci = {
   nsIPropertyBag2: PropertyBag,
   nsIWritablePropertyBag2: PropertyBag,
+  nsIZenBoostsBackend: {},
 };
 const sharedPrefs = new Map();
 globalThis.Services = {
-  wm: { getMostRecentWindow: () => window },
+  appinfo: { inSafeMode: false },
+  wm: {
+    getMostRecentWindow: () => window,
+    getEnumerator: () => [],
+  },
   tm: { dispatchToMainThread: setImmediate },
-  obs: { addObserver() {}, removeObserver() {} },
+  obs: { addObserver() {}, removeObserver() {}, notifyObservers() {} },
   prefs: {
     prefHasUserValue: key => sharedPrefs.has(key),
     getBoolPref: (key, fallback = false) => sharedPrefs.get(key) ?? fallback,
@@ -134,6 +147,34 @@ globalThis.Services = {
     clearUserPref: key => sharedPrefs.delete(key),
     addObserver() {},
     removeObserver() {},
+  },
+};
+globalThis.XPCOMUtils = {
+  declareLazy() {
+    return {
+      backend: {
+        removeAllBoosts() {},
+        setBoostForDomain() {},
+        removeBoostForDomain() {},
+        setWorkspaceAccent() {},
+      },
+    };
+  },
+  defineLazyPreferenceGetter(
+    target,
+    name,
+    pref,
+    fallback,
+    _onChange,
+    transform
+  ) {
+    Object.defineProperty(target, name, {
+      configurable: true,
+      get() {
+        const raw = sharedPrefs.has(pref) ? sharedPrefs.get(pref) : fallback;
+        return transform ? transform(raw) : raw;
+      },
+    });
   },
 };
 
@@ -145,6 +186,22 @@ const stubs = new Map([
   [
     "resource://gre/modules/AppConstants.sys.mjs",
     `export const AppConstants = globalThis.AppConstants;`,
+  ],
+  [
+    "resource://gre/modules/XPCOMUtils.sys.mjs",
+    `export const XPCOMUtils = globalThis.XPCOMUtils;`,
+  ],
+  [
+    "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
+    `export class UrlbarProvider {}`,
+  ],
+  [
+    "chrome://browser/content/urlbar/UrlbarShared.mjs",
+    `export const UrlbarShared = { RESULT_SOURCE: {}, RESULT_TYPE: {}, HIGHLIGHT: {}, PROVIDER_TYPE: {}, MAX_TEXT_LENGTH: 4096 };`,
+  ],
+  [
+    "resource:///modules/ZenUBGlobalActions.sys.mjs",
+    `export const globalActions = []; export const labelFor = () => "";`,
   ],
   [
     "chrome://browser/content/zen-components/ZenCommonUtils.mjs",
@@ -184,6 +241,22 @@ const { ZenKeyboardShortcuts } =
   await import("../src/zen/kbs/ZenKeyboardShortcuts.sys.mjs");
 const { nsZenThemePicker } =
   await import("../src/zen/spaces/ZenGradientGenerator.mjs");
+const shareClientModule =
+  await import("../src/zen/share/ZenShareClient.sys.mjs");
+modules.set(
+  "resource:///modules/zen/share/ZenShareClient.sys.mjs",
+  shareClientModule
+);
+const boostsManagerModule =
+  await import("../src/zen/boosts/ZenBoostsManager.sys.mjs");
+modules.set(
+  "resource:///modules/zen/boosts/ZenBoostsManager.sys.mjs",
+  boostsManagerModule
+);
+const { syncableIconUrl, canonicalJSON, recordDigest, ZenSpacesSyncModel } =
+  await import("../src/zen/sync/ZenSpacesSyncModel.sys.mjs");
+const { scoreActionMatch } =
+  await import("../src/zen/urlbar/ZenUBActionsProvider.sys.mjs");
 await import("../src/zen/split-view/ZenViewSplitter.mjs");
 const { default: checkForUpdates } =
   await import("../src/zen/common/modules/ZenUpdates.mjs");
@@ -523,4 +596,199 @@ test("gradient generator delegates empty Linux transparency, 3-color 64-strip ov
   } finally {
     globalThis.Services.prefs = prevPrefs;
   }
+});
+
+const shareBrowserOnly = new Set(["test_SplitLinkNeverLoadsADangerousScheme"]);
+
+for (const { name, skipSetup = false } of [
+  { name: "url_parsing" },
+  { name: "boost_document" },
+  { name: "scheme_guard", skipSetup: true },
+]) {
+  test("share / browser_share_" + name, async t => {
+    const prevBase = sharedPrefs.get("zen.share.base-url");
+    sharedPrefs.set("zen.share.base-url", "https://example.com");
+    const tasks = [];
+    const setups = [];
+    const cleanup = [];
+    const context = createContext({
+      ChromeUtils,
+      structuredClone,
+      add_setup: fn => setups.push(fn),
+      add_task: fn => tasks.push(fn),
+      registerCleanupFunction: fn => cleanup.push(fn),
+      Assert: {
+        ...assert,
+        deepEqual: (a, b, msg) =>
+          assert.deepEqual(structuredClone(a), structuredClone(b), msg),
+      },
+    });
+    for (const file of ["head.js", "browser_share_" + name + ".js"]) {
+      runInContext(read("../src/zen/tests/share/" + file), context, {
+        filename: file,
+      });
+    }
+    assert.ok(tasks.length > 0);
+    try {
+      if (!skipSetup) {
+        for (const setup of setups) {
+          await setup();
+        }
+      }
+      for (const task of tasks) {
+        await t.test(
+          task.name,
+          { skip: shareBrowserOnly.has(task.name) && "requires Gecko" },
+          task
+        );
+      }
+    } finally {
+      for (const fn of cleanup.reverse()) {
+        await fn();
+      }
+      if (prevBase === undefined) {
+        sharedPrefs.delete("zen.share.base-url");
+      } else {
+        sharedPrefs.set("zen.share.base-url", prevBase);
+      }
+    }
+  });
+}
+
+test("boosts selector safety, export filename sanitization, and share hashing/cache/errors", async () => {
+  const { gZenBoostsManager } = boostsManagerModule;
+  const { ZenShareClient } = shareClientModule;
+  for (const selector of [
+    "div.a > span:nth-child(2)",
+    'a[href="{x}"]',
+    "#a\\{b",
+    ".md\\:flex:not(.b, [c='d;e'])",
+  ]) {
+    assert.ok(gZenBoostsManager.isSafeSelector(selector), selector);
+  }
+  for (const selector of [
+    "",
+    " ",
+    "a{",
+    "a}",
+    "a;b",
+    "a\\",
+    "a\nb",
+    "(a",
+    "a /* b",
+    "@media all",
+  ]) {
+    assert.ok(!gZenBoostsManager.isSafeSelector(selector), selector);
+  }
+  assert.equal(
+    zenRust("boostSanitizeFilename", { name: "CON.json" }),
+    "New Boost"
+  );
+  assert.equal(
+    zenRust("boostSanitizeFilename", { name: "My/Boost:Name?" }),
+    "MyBoostName"
+  );
+
+  const doc = { shared: { type: "space", name: "Demo", items: [] }, z: 1 };
+  const expectedHex = createHash("sha256")
+    .update(
+      '{"name":"Alice","shared":{"items":[],"name":"Demo","type":"space"},"z":1}'
+    )
+    .digest("hex");
+  assert.equal(
+    await ZenShareClient.hashDocument(doc, { name: "Alice" }),
+    expectedHex
+  );
+  assert.equal(zenRust("shareHttpErrorCode", { status: 403 }), "auth");
+  assert.equal(zenRust("shareHttpErrorCode", { status: 404 }), "not-found");
+  assert.equal(zenRust("shareHttpErrorCode", { status: 413 }), "too-large");
+  assert.equal(zenRust("shareHttpErrorCode", { status: 429 }), "rate-limited");
+  assert.equal(
+    zenRust("shareHttpErrorCode", { status: 422 }),
+    "invalid-document"
+  );
+  assert.equal(zenRust("shareHttpErrorCode", { status: 502 }), "server");
+
+  const pruned = zenRust("sharePruneCache", {
+    entries: [
+      {
+        hash: "old",
+        entry: {
+          id: "1",
+          link: "https://example.com/space/1",
+          expiresAt: "2020-01-01T00:00:00Z",
+          createdAt: 100,
+        },
+        expiresAtMs: Date.parse("2020-01-01T00:00:00Z"),
+      },
+      {
+        hash: "keep",
+        entry: {
+          id: "2",
+          link: "https://example.com/space/2",
+          expiresAt: null,
+          createdAt: 50,
+        },
+        expiresAtMs: null,
+      },
+    ],
+    nowMs: Date.parse("2026-01-01T00:00:00Z"),
+  });
+  assert.deepEqual(
+    pruned.map(item => item.hash),
+    ["keep"]
+  );
+});
+
+test("spaces sync icon normalization, canonical JSON, SHA-256 base64 digest, and diff", () => {
+  assert.equal(
+    syncableIconUrl(
+      "moz-remote-image:1?url=data%3Aimage%2Fsvg%2Bxml%3Butf8%2C%3Csvg%2F%3E&pid=4"
+    ),
+    "data:image/svg+xml;utf8,<svg/>"
+  );
+  assert.equal(syncableIconUrl("https://evil.example/icon.png"), "");
+  assert.equal(
+    syncableIconUrl("chrome://browser/skin/zen.svg"),
+    "chrome://browser/skin/zen.svg"
+  );
+
+  const canonical = canonicalJSON({
+    b: 1,
+    10: 2,
+    2: 3,
+    a: undefined,
+  });
+  assert.equal(canonical, '{"2":3,"10":2,"a":null,"b":1}');
+
+  const data = { url: "https://example.com", title: "Ex", icon: "" };
+  const expectedB64 = createHash("sha256")
+    .update(canonicalJSON({ kind: "tab", data }))
+    .digest("base64");
+  assert.equal(recordDigest("tab", data), expectedB64);
+
+  const diff = zenRust("syncDiff", {
+    uploaded: { keep: "d1", mod: "old", del: "d2", held: "d3" },
+    current: { keep: "d1", mod: "new", add: "d4" },
+    pending: ["held"],
+    appliedAtStamp: [],
+  });
+  assert.deepEqual(diff, ["add", "mod", "del"]);
+  assert.equal(typeof ZenSpacesSyncModel.hasPendingChanges, "function");
+});
+
+test("urlbar action fuzzy scoring prioritizes exact and prefix matches", () => {
+  assert.equal(scoreActionMatch("Close Tab", "close tab", false), 1_000_000);
+  assert.ok(
+    scoreActionMatch("Close Tab", "close tab", false) >
+      scoreActionMatch("Reopen Closed Tab", "close tab", false)
+  );
+  assert.ok(
+    scoreActionMatch("Close Tab Now", "close tab", false) >
+      scoreActionMatch("Reopen Closed Tab", "close tab", false)
+  );
+  assert.equal(scoreActionMatch("Settings", "", true), 100);
+  assert.equal(scoreActionMatch("Settings", "", false), 0);
+  assert.ok(scoreActionMatch("a b", "ab", true) > 30);
+  assert.equal(scoreActionMatch("a b", "ab", false), 0);
 });

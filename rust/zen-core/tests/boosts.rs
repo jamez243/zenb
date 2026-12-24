@@ -100,3 +100,138 @@ fn invert_preserves_alpha_and_lifts_only_dark_results() {
         ns_rgba(255, 255, 255, 255)
     );
 }
+
+#[test]
+fn shared_domain_css_selector_filename_and_boost_data_sanitization() {
+    use serde_json::json;
+    use zen_core::boosts::{
+        boost_data_from_shared, empty_boost_data, is_safe_selector, is_valid_shared_domain,
+        sanitize_export_filename, sanitize_shared_css,
+    };
+
+    for domain in [
+        "example.com",
+        "sub.example.co.uk",
+        "EXAMPLE.com",
+        "127.0.0.1",
+    ] {
+        assert!(is_valid_shared_domain(domain), "{domain}");
+    }
+    for domain in [
+        "trusted.example@attacker.example",
+        "example.com:8080",
+        "example.com/path",
+        "https://example.com",
+        "1.2.3.4.",
+        "01.2.3.4",
+        "256.1.1.1",
+        "a.123",
+        "a_b.com",
+        "",
+    ] {
+        assert!(!is_valid_shared_domain(domain), "{domain}");
+    }
+
+    for css in [
+        r#"a { background: url(https://evil.example/t.png) }"#,
+        r#"a { background: u\72l("resource://gre/x.svg") }"#,
+        r#"a { background: \75 rl(https://evil.example/t.png) }"#,
+        r#"a { background: U\52 L(https://evil.example/t.png) }"#,
+        r#"a { background: im\61ge-set("https://evil.example/t.png" 1x) }"#,
+        r#"a { background: -webkit-image-set("https://evil.example/t.png" 1x) }"#,
+        r#"@\69mport "https://evil.example/x.css";"#,
+        "a { content: \"\n; background: url(https://evil.example/t.png); x: \" }",
+        r#"a { background: 1e+url(https://evil.example/t.png) }"#,
+        r#"@font-face { font-family: x; src: url(https://evil.example/f.woff) }"#,
+        r#"a { background: u@import "x";rl(https://evil.example/t.png) }"#,
+        r#"@im@import "x";port "https://evil.example/x.css";"#,
+    ] {
+        let sanitized = sanitize_shared_css(css);
+        assert!(!sanitized.contains('\\'), "{sanitized}");
+        assert!(
+            !sanitized.to_ascii_lowercase().contains("@import"),
+            "{sanitized}"
+        );
+        for needle in ["url(", "src(", "image-set(", "image("] {
+            assert!(
+                !sanitized.to_ascii_lowercase().contains(needle),
+                "{needle} remained in {sanitized}"
+            );
+        }
+    }
+    for kept in [
+        "body { color: red; }",
+        r#"a { content: "@imported"; color: var(--url); }"#,
+        "a { margin: calc(1px + 2px) }",
+    ] {
+        assert_eq!(sanitize_shared_css(kept), kept);
+    }
+
+    for sel in [
+        "div.a > span:nth-child(2)",
+        r#"a[href="{x}"]"#,
+        r#"#a\{b"#,
+        r#".md\:flex:not(.b, [c='d;e'])"#,
+    ] {
+        assert!(is_safe_selector(sel), "{sel}");
+    }
+    for sel in [
+        "",
+        " ",
+        "a{",
+        "a}",
+        "a;b",
+        "a\\",
+        "a\nb",
+        "(a",
+        "a /* b",
+        "@media all",
+    ] {
+        assert!(!is_safe_selector(sel), "{sel}");
+    }
+
+    assert_eq!(sanitize_export_filename("My/Cool:Boost?"), "MyCoolBoost");
+    assert_eq!(sanitize_export_filename("..."), "New Boost");
+    assert_eq!(sanitize_export_filename("CON.json"), "New Boost");
+    assert_eq!(sanitize_export_filename("lpt9"), "New Boost");
+    assert_eq!(sanitize_export_filename("///"), "New Boost");
+
+    let defaults = empty_boost_data();
+    let sanitized = boost_data_from_shared(
+        &json!({
+            "boostName": "Ignored",
+            "customCSS": "@import url(https://evil.example/x.css); body { color: red; }",
+            "customJS": "alert(1)",
+            "fontFamily": "Arial; background: url(https://evil.example/f)",
+            "textCaseOverride": "blink",
+            "contrast": "0.9",
+            "brightness": "nope",
+            "saturation": "",
+            "zapSelectors": [".ad", "a {} b", 123],
+            "focusSelectors": ["main", "x) { color: red } :is(y"],
+            "dotPos": { "x": 0.2, "y": "nope", "extra": 1 },
+            "sizeOverride": "big",
+            "smartInvert": true
+        }),
+        Some("Shared Boost"),
+    );
+    assert_eq!(sanitized["boostName"], "Shared Boost");
+    assert_eq!(sanitized["changeWasMade"], true);
+    assert_eq!(sanitized["customJS"], "");
+    assert!(
+        sanitized["customCSS"]
+            .as_str()
+            .unwrap()
+            .contains("color: red")
+    );
+    assert_eq!(sanitized["fontFamily"], "");
+    assert_eq!(sanitized["textCaseOverride"], "none");
+    assert_eq!(sanitized["contrast"], 0.9);
+    assert_eq!(sanitized["brightness"], defaults["brightness"]);
+    assert_eq!(sanitized["saturation"], defaults["saturation"]);
+    assert_eq!(sanitized["zapSelectors"], json!([".ad"]));
+    assert_eq!(sanitized["focusSelectors"], json!(["main"]));
+    assert_eq!(sanitized["dotPos"], json!({ "x": 0.2, "y": 0.66 }));
+    assert_eq!(sanitized["sizeOverride"], 1);
+    assert_eq!(sanitized["smartInvert"], true);
+}

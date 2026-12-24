@@ -80,12 +80,21 @@ fn review_hint(path: &str) -> &'static str {
         " -> zen-routing"
     } else if path == "src/zen/split-view/ZenViewSplitter.mjs" {
         " -> zen-core::split"
-    } else if path == "src/zen/boosts/nsZenBoostsColorFilter.cpp" {
+    } else if path == "src/zen/boosts/nsZenBoostsColorFilter.cpp"
+        || path == "src/zen/boosts/ZenBoostsManager.sys.mjs"
+    {
         " -> zen-core::boosts"
+    } else if path == "src/zen/share/ZenShareClient.sys.mjs"
+        || path == "src/zen/share/share.schema.json"
+    {
+        " -> zen-core::share"
+    } else if path == "src/zen/sync/ZenSpacesSyncModel.sys.mjs" {
+        " -> zen-core::sync"
     } else if path == "src/zen/spaces/ZenGradientGenerator.mjs" {
         " -> zen-core::gradient"
     } else if path == "src/zen/urlbar/ZenSiteSearch.sys.mjs"
         || path == "src/zen/urlbar/ZenUBResultsLearner.sys.mjs"
+        || path == "src/zen/urlbar/ZenUBActionsProvider.sys.mjs"
     {
         " -> zen-core::urlbar"
     } else if path == "src/zen/kbs/ZenKeyboardShortcuts.sys.mjs" {

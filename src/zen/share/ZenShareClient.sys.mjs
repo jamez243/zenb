@@ -4,12 +4,12 @@
 
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   JSONFile: "resource://gre/modules/JSONFile.sys.mjs",
-  JsonSchema: "resource://gre/modules/JsonSchema.sys.mjs",
   clearTimeout: "resource://gre/modules/Timer.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
@@ -30,10 +30,7 @@ XPCOMUtils.defineLazyPreferenceGetter(
   ""
 );
 
-const SCHEMA_URL = "resource:///modules/zen/share/share.schema.json";
-
 const CACHE_FILE = "zen-share-cache.json";
-const MAX_CACHE_ENTRIES = 200;
 
 // The server rejects bigger bodies at 25 MiB.
 const MAX_SHARE_BYTES = 25 * 1024 * 1024;
@@ -42,10 +39,6 @@ const MAX_NAME_LENGTH = 200;
 // Uploads can be tens of MiB, reads are small JSON.
 const CREATE_TIMEOUT_MS = 120000;
 const READ_TIMEOUT_MS = 30000;
-
-// Public share page paths: /{slug}/{XXXX-XXXX-XXXX-XXXX id}.
-const SHARE_PATH_RE =
-  /^\/(space|folder|split-view|split|boost)\/([0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4})\/?$/;
 
 export class ZenShareError extends Error {
   /**
@@ -61,7 +54,6 @@ export class ZenShareError extends Error {
 }
 
 class nsZenShareClient {
-  #validatorPromise = null;
   #cacheFile = null;
 
   get #baseUrl() {
@@ -77,15 +69,6 @@ class nsZenShareClient {
     return { "x-api-key": AppConstants.MOZ_MOZILLA_API_KEY };
   }
 
-  #getValidator() {
-    if (!this.#validatorPromise) {
-      this.#validatorPromise = fetch(SCHEMA_URL, { credentials: "omit" })
-        .then(response => response.json())
-        .then(schema => new lazy.JsonSchema.Validator(schema));
-    }
-    return this.#validatorPromise;
-  }
-
   /**
    * Validates a share document against the schema.
    *
@@ -93,8 +76,7 @@ class nsZenShareClient {
    * @returns {Promise<{valid: boolean, errors: object[]}>}
    */
   async validateDocument(doc) {
-    const validator = await this.#getValidator();
-    return validator.validate(doc);
+    return zenRust("shareValidateDoc", { doc: doc ?? null });
   }
 
   async #assertValidDocument(doc) {
@@ -133,22 +115,10 @@ class nsZenShareClient {
     try {
       message = (await response.json()).error || message;
     } catch (e) {}
-    switch (response.status) {
-      case 401:
-      case 403:
-        throw new ZenShareError("auth", message);
-      case 404:
-        throw new ZenShareError("not-found", message);
-      case 413:
-        throw new ZenShareError("too-large", message);
-      case 429:
-        throw new ZenShareError("rate-limited", message);
-      case 400:
-      case 422:
-        throw new ZenShareError("invalid-document", message);
-      default:
-        throw new ZenShareError("server", message);
-    }
+    throw new ZenShareError(
+      zenRust("shareHttpErrorCode", { status: response.status }),
+      message
+    );
   }
 
   /**
@@ -229,22 +199,7 @@ class nsZenShareClient {
    *   keys sorted, so the same content always hashes the same.
    */
   async hashDocument(doc, { name } = {}) {
-    const canonical = JSON.stringify(
-      { ...doc, name: name || "" },
-      (key, value) =>
-        value && typeof value === "object" && !Array.isArray(value)
-          ? Object.fromEntries(
-              Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))
-            )
-          : value
-    );
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(canonical)
-    );
-    return Array.from(new Uint8Array(digest), byte =>
-      byte.toString(16).padStart(2, "0")
-    ).join("");
+    return zenRust("shareHashDoc", { doc: doc ?? null, name: name || "" });
   }
 
   async #cache() {
@@ -260,17 +215,22 @@ class nsZenShareClient {
 
   // Drops expired links and keeps only the newest entries.
   #pruneCache(shares) {
-    const now = Date.now();
-    const entries = Object.entries(shares)
-      .filter(
-        ([, entry]) => !entry.expiresAt || Date.parse(entry.expiresAt) > now
-      )
-      .sort(([, a], [, b]) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    const entries = Object.entries(shares).map(([hash, entry]) => ({
+      hash,
+      entry: {
+        id: entry.id ?? null,
+        link: entry.link ?? null,
+        expiresAt: entry.expiresAt ?? null,
+        createdAt: entry.createdAt ?? 0,
+      },
+      expiresAtMs: entry.expiresAt ? Date.parse(entry.expiresAt) : null,
+    }));
+    const kept = zenRust("sharePruneCache", { entries, nowMs: Date.now() });
     for (const key of Object.keys(shares)) {
       delete shares[key];
     }
-    for (const [key, entry] of entries.slice(0, MAX_CACHE_ENTRIES)) {
-      shares[key] = entry;
+    for (const { hash, entry } of kept) {
+      shares[hash] = entry;
     }
   }
 
@@ -282,24 +242,9 @@ class nsZenShareClient {
    *   page (or no server is configured).
    */
   parseShareUrl(spec) {
-    let uri;
-    let baseUri;
-    try {
-      uri = Services.io.newURI(spec);
-      baseUri = Services.io.newURI(this.#baseUrl);
-    } catch (e) {
-      return null;
-    }
-    if (uri.prePath !== baseUri.prePath) {
-      return null;
-    }
-    const match = uri.filePath.match(SHARE_PATH_RE);
-    if (!match) {
-      return null;
-    }
-    const slug = match[1];
-    const type = slug === "split" ? "split-view" : slug;
-    return { type, id: match[2].toUpperCase() };
+    return typeof spec === "string"
+      ? zenRust("shareParseUrl", { spec, baseUrl: this.#baseUrl })
+      : null;
   }
 
   /**

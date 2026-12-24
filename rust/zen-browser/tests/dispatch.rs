@@ -279,4 +279,105 @@ fn dispatches_every_request_variant_and_reports_invalid_json() {
             .len(),
         51
     );
+
+    assert_eq!(
+        call(json!({ "op": "boostIsValidDomain", "domain": "example.com" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "boostSanitizeCss", "css": "a { background: url(https://x) }" }))["value"],
+        "a { background: none }"
+    );
+    assert_eq!(
+        call(json!({ "op": "boostIsSafeSelector", "selector": ".ad" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "boostSanitizeFilename", "name": "CON" }))["value"],
+        "New Boost"
+    );
+    assert_eq!(
+        call(json!({ "op": "boostEmptyData" }))["value"]["boostName"],
+        "My Boost"
+    );
+    assert_eq!(
+        call(json!({ "op": "boostFromShared", "data": { "customJS": "x" }, "name": "S" }))["value"]
+            ["customJS"],
+        ""
+    );
+
+    assert_eq!(
+        call(json!({
+            "op": "shareParseUrl",
+            "spec": "https://example.com/split/aaaa-bbbb-cccc-dddd",
+            "baseUrl": "https://example.com"
+        }))["value"],
+        json!({ "type": "split-view", "id": "AAAA-BBBB-CCCC-DDDD" })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "shareValidateDoc",
+            "doc": { "version": "1", "shared": { "type": "space", "name": "x", "items": [] } }
+        }))["value"]["valid"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "shareHashDoc", "doc": { "b": 1, "a": 2 }, "name": "n" }))["value"],
+        call(json!({ "op": "shareHashDoc", "doc": { "a": 2, "b": 1 }, "name": "n" }))["value"]
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sharePruneCache",
+            "entries": [{
+                "hash": "k",
+                "entry": { "id": "1", "link": "https://example.com/space/1", "expiresAt": null, "createdAt": 1.0 },
+                "expiresAtMs": null
+            }],
+            "nowMs": 10.0
+        }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        call(json!({ "op": "shareHttpErrorCode", "status": 429 }))["value"],
+        "rate-limited"
+    );
+
+    assert_eq!(
+        call(json!({ "op": "syncIconUrl", "icon": "chrome://a/b.svg" }))["value"],
+        "chrome://a/b.svg"
+    );
+    assert_eq!(
+        call(json!({ "op": "syncCanonicalJson", "rawJson": "{\"b\":1,\"a\":2}" }))["value"],
+        "{\"a\":2,\"b\":1}"
+    );
+    assert_eq!(
+        call(json!({ "op": "syncRecordDigest", "kind": "tab", "rawDataJson": "{\"a\":1}" }))["value"]
+            .as_str()
+            .unwrap()
+            .len(),
+        44
+    );
+    assert_eq!(
+        call(json!({
+            "op": "syncDiff",
+            "uploaded": { "a": "1" },
+            "current": { "b": "2" },
+            "pending": [],
+            "appliedAtStamp": []
+        }))["value"],
+        json!(["b", "a"])
+    );
+
+    assert_eq!(
+        call(json!({ "op": "actionFuzzyScore", "target": "Close Tab", "query": "close tab" }))["value"],
+        1_000_000
+    );
+    assert_eq!(
+        call(json!({ "op": "actionScore", "target": "Settings", "query": "", "isPrefixed": true }))
+            ["value"],
+        100
+    );
 }

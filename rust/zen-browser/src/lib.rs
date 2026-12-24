@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zen_core::gradient::{GradientColor, GradientContext};
 use zen_core::kbs::KeyBinding;
+use zen_core::share::ShareCachePruneInput;
 use zen_core::split::{GridType, Node, Side, calculate_layout_tree};
 use zen_core::urlbar::{EngineInput, SiteSearchSite};
 use zen_routing::{Route, RoutingTable, TabOptions};
@@ -187,6 +188,66 @@ enum Request {
         id: String,
     },
     KbsDefaultConflicts,
+    BoostIsValidDomain {
+        domain: String,
+    },
+    BoostSanitizeCss {
+        css: String,
+    },
+    BoostIsSafeSelector {
+        selector: String,
+    },
+    BoostSanitizeFilename {
+        name: String,
+    },
+    BoostEmptyData,
+    BoostFromShared {
+        data: Value,
+        name: Option<String>,
+    },
+    ShareParseUrl {
+        spec: String,
+        base_url: String,
+    },
+    ShareValidateDoc {
+        doc: Value,
+    },
+    ShareHashDoc {
+        doc: Value,
+        name: Option<String>,
+    },
+    SharePruneCache {
+        entries: Vec<ShareCachePruneInput>,
+        now_ms: f64,
+    },
+    ShareHttpErrorCode {
+        status: u16,
+    },
+    SyncIconUrl {
+        icon: Option<String>,
+    },
+    SyncCanonicalJson {
+        raw_json: String,
+    },
+    SyncRecordDigest {
+        kind: String,
+        raw_data_json: String,
+    },
+    SyncDiff {
+        uploaded: BTreeMap<String, String>,
+        current: BTreeMap<String, String>,
+        pending: Vec<String>,
+        applied_at_stamp: Vec<String>,
+    },
+    ActionFuzzyScore {
+        target: String,
+        query: String,
+    },
+    ActionScore {
+        target: String,
+        query: String,
+        is_prefixed: bool,
+    },
 }
 
 fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'static str> {
@@ -358,6 +419,68 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
         }
         Request::KbsDefaultConflict { id } => json!(zen_core::kbs::default_conflict(&id)),
         Request::KbsDefaultConflicts => json!(zen_core::kbs::default_conflicts()),
+        Request::BoostIsValidDomain { domain } => {
+            json!(zen_core::boosts::is_valid_shared_domain(&domain))
+        }
+        Request::BoostSanitizeCss { css } => json!(zen_core::boosts::sanitize_shared_css(&css)),
+        Request::BoostIsSafeSelector { selector } => {
+            json!(zen_core::boosts::is_safe_selector(&selector))
+        }
+        Request::BoostSanitizeFilename { name } => {
+            json!(zen_core::boosts::sanitize_export_filename(&name))
+        }
+        Request::BoostEmptyData => zen_core::boosts::empty_boost_data(),
+        Request::BoostFromShared { data, name } => {
+            zen_core::boosts::boost_data_from_shared(&data, name.as_deref())
+        }
+        Request::ShareParseUrl { spec, base_url } => {
+            json!(zen_core::share::parse_share_url(&spec, &base_url))
+        }
+        Request::ShareValidateDoc { doc } => json!(zen_core::share::validate_share_document(&doc)),
+        Request::ShareHashDoc { doc, name } => {
+            json!(zen_core::share::hash_share_document(&doc, name.as_deref()))
+        }
+        Request::SharePruneCache { entries, now_ms } => {
+            json!(zen_core::share::prune_share_cache(&entries, now_ms))
+        }
+        Request::ShareHttpErrorCode { status } => json!(zen_core::share::http_error_code(status)),
+        Request::SyncIconUrl { icon } => json!(zen_core::sync::syncable_icon_url(icon.as_deref())),
+        Request::SyncCanonicalJson { raw_json } => {
+            let value: Value =
+                serde_json::from_str(&raw_json).map_err(|_| "invalid canonical JSON input")?;
+            json!(zen_core::sync::canonical_json_str(&value))
+        }
+        Request::SyncRecordDigest {
+            kind,
+            raw_data_json,
+        } => {
+            let value: Value =
+                serde_json::from_str(&raw_data_json).map_err(|_| "invalid sync record JSON")?;
+            json!(zen_core::sync::record_digest(&kind, &value))
+        }
+        Request::SyncDiff {
+            uploaded,
+            current,
+            pending,
+            applied_at_stamp,
+        } => json!(zen_core::sync::compute_changed_ids(
+            &uploaded,
+            &current,
+            &pending,
+            &applied_at_stamp
+        )),
+        Request::ActionFuzzyScore { target, query } => {
+            json!(zen_core::urlbar::calculate_fuzzy_score(&target, &query))
+        }
+        Request::ActionScore {
+            target,
+            query,
+            is_prefixed,
+        } => json!(zen_core::urlbar::score_action_match(
+            &target,
+            &query,
+            is_prefixed
+        )),
     })
 }
 

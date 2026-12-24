@@ -4,6 +4,7 @@
 
 import { JSONFile } from "resource://gre/modules/JSONFile.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = XPCOMUtils.declareLazy({
   backend: {
@@ -198,43 +199,7 @@ class nsZenBoostsManager {
    * @returns {object} Returns a new empty boost entry
    */
   getEmptyBoostEntry() {
-    return {
-      boostData: {
-        boostName: "My Boost",
-
-        /* These initial values depend on
-        each other. Changing one means having to
-        recalculate all of them manually. */
-        dotAngleDeg: 131.61,
-        dotPos: { x: 0.76, y: 0.66 },
-        dotDistance: 0.91,
-
-        secondaryDotAngleDegDelta: 55,
-        secondaryDotPos: { x: 0.5, y: 0.81 },
-
-        brightness: 0.5,
-        saturation: 0.5,
-        contrast: 0.75,
-
-        fontFamily: "",
-
-        enableColorBoost: false,
-        smartInvert: false,
-
-        // Choses theme based on Zen's workspace theme
-        autoTheme: false,
-
-        textCaseOverride: "none",
-        sizeOverride: 1,
-
-        zapSelectors: [],
-        focusSelectors: [],
-        customCSS: "",
-        customJS: "",
-
-        changeWasMade: false,
-      },
-    };
+    return { boostData: zenRust("boostEmptyData") };
   }
 
   /**
@@ -872,14 +837,9 @@ class nsZenBoostsManager {
   }
 
   isValidSharedDomain(domain) {
-    if (typeof domain !== "string" || !/^[a-z0-9.-]{1,253}$/i.test(domain)) {
-      return false;
-    }
-    try {
-      return new URL(`https://${domain}/`).host === domain.toLowerCase();
-    } catch (e) {
-      return false;
-    }
+    return (
+      typeof domain === "string" && zenRust("boostIsValidDomain", { domain })
+    );
   }
 
   /**
@@ -920,64 +880,10 @@ class nsZenBoostsManager {
    * @returns {object} Boost data for a new entry
    */
   boostDataFromShared(data, name) {
-    const result = this.getEmptyBoostEntry().boostData;
-    const sameShape = (value, template) =>
-      Array.isArray(template)
-        ? Array.isArray(value)
-        : typeof value === typeof template &&
-          (value !== null) === (template !== null);
-    for (const [key, template] of Object.entries(result)) {
-      let value = data?.[key];
-      // The editor stores slider values as strings.
-      if (
-        typeof template === "number" &&
-        typeof value === "string" &&
-        value.trim()
-      ) {
-        value = Number(value);
-      }
-      if (!sameShape(value, template)) {
-        continue;
-      }
-      if (Array.isArray(template)) {
-        result[key] = value.filter(item => typeof item === "string");
-      } else if (typeof template === "object" && template !== null) {
-        const merged = { ...template };
-        for (const [field, fieldValue] of Object.entries(value)) {
-          if (
-            field in template &&
-            typeof fieldValue === typeof template[field]
-          ) {
-            merged[field] = fieldValue;
-          }
-        }
-        result[key] = merged;
-      } else if (typeof template === "number") {
-        result[key] = Number.isFinite(value) ? value : template;
-      } else {
-        result[key] = value;
-      }
-    }
-    result.customCSS = this.sanitizeSharedCSS(result.customCSS);
-    result.customJS = "";
-    for (const key of ["zapSelectors", "focusSelectors"]) {
-      result[key] = result[key].filter(selector =>
-        this.isSafeSelector(selector)
-      );
-    }
-    result.fontFamily = /^[\w\s,'"-]*$/.test(result.fontFamily)
-      ? result.fontFamily
-      : "";
-    if (
-      !["none", "uppercase", "lowercase", "capitalize"].includes(
-        result.textCaseOverride
-      )
-    ) {
-      result.textCaseOverride = "none";
-    }
-    result.boostName = name || result.boostName;
-    result.changeWasMade = true;
-    return result;
+    return zenRust("boostFromShared", {
+      data: data ?? null,
+      name: typeof name === "string" ? name : null,
+    });
   }
 
   /**
@@ -989,10 +895,7 @@ class nsZenBoostsManager {
    * @returns {string}
    */
   sanitizeSharedCSS(css) {
-    return String(css || "")
-      .replace(/\\/g, "")
-      .replace(/@import\b[^;{]*;?/gi, " ")
-      .replace(/\b(?:url|src|image-set|image)\s*\([^)]*\)?/gi, "none");
+    return zenRust("boostSanitizeCss", { css: String(css || "") });
   }
 
   /**
@@ -1003,42 +906,10 @@ class nsZenBoostsManager {
    * @returns {boolean}
    */
   isSafeSelector(selector) {
-    if (typeof selector !== "string" || !selector.trim()) {
-      return false;
-    }
-    const closers = [];
-    for (let i = 0; i < selector.length; i++) {
-      const char = selector[i];
-      const quote = /["']/.test(closers.at(-1)) ? closers.at(-1) : null;
-      if (/[\n\r\f\0]/.test(char)) {
-        return false;
-      }
-      if (char === "\\") {
-        if (++i >= selector.length || /[\n\r\f]/.test(selector[i])) {
-          return false;
-        }
-      } else if (quote) {
-        if (char === quote) {
-          closers.pop();
-        }
-      } else if (char === '"' || char === "'") {
-        closers.push(char);
-      } else if (char === "(") {
-        closers.push(")");
-      } else if (char === "[") {
-        closers.push("]");
-      } else if (char === ")" || char === "]") {
-        if (closers.pop() !== char) {
-          return false;
-        }
-      } else if (
-        /[{};@]/.test(char) ||
-        (char === "/" && selector[i + 1] === "*")
-      ) {
-        return false;
-      }
-    }
-    return !closers.length;
+    return (
+      typeof selector === "string" &&
+      zenRust("boostIsSafeSelector", { selector })
+    );
   }
 
   /**
@@ -1066,27 +937,9 @@ class nsZenBoostsManager {
       nsIFilePicker.modeSave
     );
 
-    // Sanitizing filename
-    // From: https://gist.github.com/barbietunnie/7bc6d48a424446c44ff4#:~:text=bytes%22%29%3B-,var,%7D
-    const illegalRe = /[\/\?<>\\:\*\|":]/g;
-
-    // eslint-disable-next-line no-control-regex
-    const controlRe = /[\x00-\x1f\x80-\x9f]/g;
-    const reservedRe = /^\.+$/;
-    const windowsReservedRe = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
-
-    let sanitized = boostData.boostName
-      .replace(illegalRe, "")
-      .replace(controlRe, "")
-      .replace(reservedRe, "")
-      .replace(windowsReservedRe, "");
-
-    // Replace if resulting filename is empty
-    if (!sanitized) {
-      sanitized = "New Boost";
-    }
-
-    fp.defaultString = sanitized;
+    fp.defaultString = zenRust("boostSanitizeFilename", {
+      name: boostData.boostName,
+    });
     fp.defaultExtension = "json";
     fp.appendFilters(nsIFilePicker.filterAll);
 

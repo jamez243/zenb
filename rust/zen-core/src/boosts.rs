@@ -8,6 +8,8 @@
 
 use std::sync::OnceLock;
 
+use serde_json::{Value, json};
+
 const INV_255: f32 = 1.0 / 255.0;
 
 #[inline]
@@ -232,4 +234,359 @@ pub fn resolve_color(original: u32, accent: u32, rotation: f32, invert: bool, fl
         color = invert_color_channel(color, floor);
     }
     color
+}
+
+fn is_ascii_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_js_space_or_word(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || c == '_'
+        || c.is_whitespace()
+        || matches!(c, ',' | '\'' | '"' | '-')
+}
+
+/// Validates that `domain` is a bare host matching `ZenBoostsManager.isValidSharedDomain`.
+pub fn is_valid_shared_domain(domain: &str) -> bool {
+    if domain.is_empty()
+        || domain.len() > 253
+        || !domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    let lower = domain.to_ascii_lowercase();
+    let mut parts: Vec<&str> = lower.split('.').collect();
+    if parts.last() == Some(&"") {
+        parts.pop();
+    }
+    let Some(last) = parts.last() else {
+        return true;
+    };
+    let ends_in_number = !last.is_empty()
+        && (last.bytes().all(|b| b.is_ascii_digit())
+            || last
+                .strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit())));
+    if !ends_in_number {
+        return true;
+    }
+    if lower.ends_with('.') {
+        return false;
+    }
+    let octets: Vec<&str> = lower.split('.').collect();
+    if octets.len() != 4 {
+        return false;
+    }
+    octets.iter().all(|part| {
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (*part == "0" || !part.starts_with('0'))
+            && part.parse::<u8>().is_ok()
+    })
+}
+
+/// Removes backslashes, `@import`, and resource-loading CSS functions from shared CSS.
+pub fn sanitize_shared_css(css: &str) -> String {
+    let stripped: String = css.chars().filter(|&c| c != '\\').collect();
+
+    // Pass 2: replace /@import\b[^;{]*;?/gi with a single space.
+    let bytes = stripped.as_bytes();
+    let mut after_import = String::with_capacity(stripped.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].len() >= 7
+            && bytes[i..i + 7].eq_ignore_ascii_case(b"@import")
+            && (i + 7 == bytes.len() || !is_ascii_word(bytes[i + 7]))
+        {
+            i += 7;
+            while i < bytes.len() && bytes[i] != b';' && bytes[i] != b'{' {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b';' {
+                i += 1;
+            }
+            after_import.push(' ');
+            continue;
+        }
+        let ch = stripped[i..].chars().next().unwrap();
+        after_import.push(ch);
+        i += ch.len_utf8();
+    }
+
+    // Pass 3: replace /\b(?:image-set|image|url|src)\s*\([^)]*\)?/gi with "none".
+    let bytes = after_import.as_bytes();
+    let mut out = String::with_capacity(after_import.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_is_word = i > 0 && is_ascii_word(bytes[i - 1]);
+        let mut matched_len = None;
+        if !prev_is_word {
+            for kw in ["image-set", "image", "url", "src"] {
+                let len = kw.len();
+                if bytes.len() - i >= len && bytes[i..i + len].eq_ignore_ascii_case(kw.as_bytes()) {
+                    let mut j = i + len;
+                    while j < after_import.len() {
+                        let ch = after_import[j..].chars().next().unwrap();
+                        if ch.is_whitespace() {
+                            j += ch.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    if j < bytes.len() && bytes[j] == b'(' {
+                        j += 1;
+                        while j < bytes.len() && bytes[j] != b')' {
+                            j += 1;
+                        }
+                        if j < bytes.len() && bytes[j] == b')' {
+                            j += 1;
+                        }
+                        matched_len = Some(j - i);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(len) = matched_len {
+            out.push_str("none");
+            i += len;
+        } else {
+            let ch = after_import[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Checks whether a CSS selector can precede a rule block without injecting rules.
+pub fn is_safe_selector(selector: &str) -> bool {
+    if selector.trim().is_empty() {
+        return false;
+    }
+    let chars: Vec<char> = selector.chars().collect();
+    let mut closers: Vec<char> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        let quote = closers.last().copied().filter(|&c| c == '"' || c == '\'');
+        if matches!(ch, '\n' | '\r' | '\x0c' | '\0') {
+            return false;
+        }
+        if ch == '\\' {
+            i += 1;
+            if i >= chars.len() || matches!(chars[i], '\n' | '\r' | '\x0c') {
+                return false;
+            }
+        } else if let Some(q) = quote {
+            if ch == q {
+                closers.pop();
+            }
+        } else if ch == '"' || ch == '\'' {
+            closers.push(ch);
+        } else if ch == '(' {
+            closers.push(')');
+        } else if ch == '[' {
+            closers.push(']');
+        } else if ch == ')' || ch == ']' {
+            if closers.pop() != Some(ch) {
+                return false;
+            }
+        } else if matches!(ch, '{' | '}' | ';' | '@')
+            || (ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*')
+        {
+            return false;
+        }
+        i += 1;
+    }
+    closers.is_empty()
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+    if matches!(base.as_str(), "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    if let Some(rest) = base
+        .strip_prefix("com")
+        .or_else(|| base.strip_prefix("lpt"))
+    {
+        return rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit();
+    }
+    false
+}
+
+/// Sanitizes a Boost name for use as an exported JSON filename.
+pub fn sanitize_export_filename(name: &str) -> String {
+    let filtered: String = name
+        .chars()
+        .filter(|&c| {
+            !matches!(c, '/' | '?' | '<' | '>' | '\\' | ':' | '*' | '|' | '"')
+                && !('\u{00}'..='\u{1f}').contains(&c)
+                && !('\u{80}'..='\u{9f}').contains(&c)
+        })
+        .collect();
+    if filtered.is_empty()
+        || filtered.chars().all(|c| c == '.')
+        || is_windows_reserved_name(&filtered)
+    {
+        return "New Boost".to_owned();
+    }
+    filtered
+}
+
+/// Returns the default `boostData` structure matching `ZenBoostsManager.getEmptyBoostEntry`.
+pub fn empty_boost_data() -> Value {
+    json!({
+        "boostName": "My Boost",
+        "dotAngleDeg": 131.61,
+        "dotPos": { "x": 0.76, "y": 0.66 },
+        "dotDistance": 0.91,
+        "secondaryDotAngleDegDelta": 55,
+        "secondaryDotPos": { "x": 0.5, "y": 0.81 },
+        "brightness": 0.5,
+        "saturation": 0.5,
+        "contrast": 0.75,
+        "fontFamily": "",
+        "enableColorBoost": false,
+        "smartInvert": false,
+        "autoTheme": false,
+        "textCaseOverride": "none",
+        "sizeOverride": 1,
+        "zapSelectors": [],
+        "focusSelectors": [],
+        "customCSS": "",
+        "customJS": "",
+        "changeWasMade": false
+    })
+}
+
+fn json_same_shape(value: &Value, template: &Value) -> bool {
+    matches!(
+        (value, template),
+        (Value::Null, Value::Null)
+            | (Value::Bool(_), Value::Bool(_))
+            | (Value::Number(_), Value::Number(_))
+            | (Value::String(_), Value::String(_))
+            | (Value::Array(_), Value::Array(_))
+            | (Value::Object(_), Value::Object(_))
+    )
+}
+
+/// Sanitizes shared or imported boost data into a safe local `boostData` object.
+pub fn boost_data_from_shared(data: &Value, name: Option<&str>) -> Value {
+    let mut result = empty_boost_data();
+    let result_obj = result.as_object_mut().expect("empty_boost_data is object");
+    let data_obj = data.as_object();
+
+    let keys: Vec<String> = result_obj.keys().cloned().collect();
+    for key in keys {
+        let template = result_obj[&key].clone();
+        let Some(raw) = data_obj.and_then(|obj| obj.get(&key)) else {
+            continue;
+        };
+        let coerced = if template.is_number()
+            && let Some(s) = raw.as_str()
+            && !s.trim().is_empty()
+        {
+            s.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or(Value::Null)
+        } else {
+            raw.clone()
+        };
+        if !json_same_shape(&coerced, &template) {
+            continue;
+        }
+        match (&coerced, &template) {
+            (Value::Array(items), Value::Array(_)) => {
+                let strings: Vec<Value> = items
+                    .iter()
+                    .filter(|item| item.is_string())
+                    .cloned()
+                    .collect();
+                result_obj.insert(key, Value::Array(strings));
+            }
+            (Value::Object(src), Value::Object(tmpl)) => {
+                let mut merged = tmpl.clone();
+                for (field, field_val) in src {
+                    if let Some(tmpl_val) = tmpl.get(field)
+                        && json_same_shape(field_val, tmpl_val)
+                    {
+                        merged.insert(field.clone(), field_val.clone());
+                    }
+                }
+                result_obj.insert(key, Value::Object(merged));
+            }
+            (Value::Number(n), Value::Number(_)) => {
+                if n.as_f64().is_some_and(f64::is_finite) {
+                    result_obj.insert(key, coerced);
+                } else {
+                    result_obj.insert(key, template);
+                }
+            }
+            _ => {
+                result_obj.insert(key, coerced);
+            }
+        }
+    }
+
+    let css = result_obj
+        .get("customCSS")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    result_obj.insert(
+        "customCSS".to_owned(),
+        Value::String(sanitize_shared_css(css)),
+    );
+    result_obj.insert("customJS".to_owned(), Value::String(String::new()));
+
+    for key in ["zapSelectors", "focusSelectors"] {
+        let kept: Vec<Value> = result_obj
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|item| item.as_str().is_some_and(is_safe_selector))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        result_obj.insert(key.to_owned(), Value::Array(kept));
+    }
+
+    let font_ok = result_obj
+        .get("fontFamily")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.chars().all(is_js_space_or_word));
+    if !font_ok {
+        result_obj.insert("fontFamily".to_owned(), Value::String(String::new()));
+    }
+
+    let text_case_ok = result_obj
+        .get("textCaseOverride")
+        .and_then(Value::as_str)
+        .is_some_and(|s| matches!(s, "none" | "uppercase" | "lowercase" | "capitalize"));
+    if !text_case_ok {
+        result_obj.insert(
+            "textCaseOverride".to_owned(),
+            Value::String("none".to_owned()),
+        );
+    }
+
+    if let Some(override_name) = name.filter(|s| !s.is_empty()) {
+        result_obj.insert(
+            "boostName".to_owned(),
+            Value::String(override_name.to_owned()),
+        );
+    }
+    result_obj.insert("changeWasMade".to_owned(), Value::Bool(true));
+    result
 }

@@ -205,3 +205,65 @@ pub fn match_site_search(
     }
     None
 }
+
+pub const EXACT_MATCH_SCORE: i64 = 1_000_000;
+pub const PREFIX_MATCH_SCORE: i64 = 100_000;
+pub const MINIMUM_QUERY_SCORE: i64 = 92;
+pub const MINIMUM_PREFIXED_QUERY_SCORE: i64 = 30;
+
+/// VS Code-style fuzzy scoring algorithm mirroring `ZenUBActionsProvider.sys.mjs`.
+pub fn calculate_fuzzy_score(target: &str, query: &str) -> i64 {
+    if target.is_empty() || query.is_empty() {
+        return 0;
+    }
+    let t: Vec<u16> = target.to_lowercase().encode_utf16().collect();
+    let q: Vec<u16> = query.to_lowercase().encode_utf16().collect();
+    if q.is_empty() || q.len() > t.len() {
+        return 0;
+    }
+    if t == q {
+        return EXACT_MATCH_SCORE;
+    }
+    if t.starts_with(&q) {
+        return PREFIX_MATCH_SCORE + q.len() as i64;
+    }
+    let mut score = 0i64;
+    let mut query_index = 0usize;
+    let mut last_match_index: Option<usize> = None;
+    let mut consecutive = 0i64;
+    for (target_index, &ch) in t.iter().enumerate() {
+        if query_index < q.len() && ch == q[query_index] {
+            let mut bonus = 10i64;
+            if target_index == 0 || matches!(t[target_index - 1], 0x20 | 0x2d | 0x5f) {
+                bonus += 15;
+            }
+            if target_index > 0 && last_match_index == Some(target_index - 1) {
+                consecutive += 1;
+                bonus += 20 * consecutive;
+            } else {
+                consecutive = 0;
+            }
+            if let Some(last) = last_match_index {
+                let distance = (target_index - last) as i64;
+                bonus -= (distance - 1).min(10);
+            }
+            score += bonus;
+            last_match_index = Some(target_index);
+            query_index += 1;
+        }
+    }
+    if query_index == q.len() { score } else { 0 }
+}
+
+pub fn score_action_match(target: &str, query: &str, is_prefixed: bool) -> i64 {
+    if is_prefixed && query.is_empty() {
+        return 100;
+    }
+    let score = calculate_fuzzy_score(target, query);
+    let min_score = if is_prefixed {
+        MINIMUM_PREFIXED_QUERY_SCORE
+    } else {
+        MINIMUM_QUERY_SCORE
+    };
+    if score > min_score { score } else { 0 }
+}
