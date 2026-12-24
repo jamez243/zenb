@@ -1,0 +1,76 @@
+[
+  {
+    "defaultRouteExternal": "little-window",
+    "routes": [
+      { "id": "1", "reference": "GitHub", "matchType": "contains", "openIn": "ws-code" }
+    ],
+    "uri": "https://api.GITHUB.com/v3",
+    "fromExternal": false,
+    "expected": "ws-code"
+  },
+  {
+    "defaultRouteExternal": "little-window",
+    "routes": [
+      { "id": "1", "reference": "github.com", "matchType": "equal-to", "openIn": "ws-code" }
+    ],
+    "uri": "HTTPS://www.GitHub.com/",
+    "fromExternal": false,
+    "expected": "ws-code"
+  },
+  {
+    "defaultRouteExternal": "little-window",
+    "routes": [
+      { "id": "1", "reference": "github.com", "matchType": "equal-to", "openIn": "ws-code" }
+    ],
+    "uri": "https://github.com/zen",
+    "fromExternal": false,
+    "expected": "most-recent-space"
+  },
+  {
+    "defaultRouteExternal": "ws-ext",
+    "routes": [
+      { "id": "1", "reference": "^https://.*\\.app$", "matchType": "regex", "openIn": "ws-zen" },
+      { "id": "2", "reference": "zen", "matchType": "contains", "openIn": "ws-second" }
+    ],
+    "uri": "https://zen-browser.app",
+    "fromExternal": true,
+    "expected": "ws-zen"
+  },
+  {
+    "defaultRouteExternal": "ws-ext",
+    "routes": [
+      { "id": "1", "reference": "([", "matchType": "regex", "openIn": "ws-bad" },
+      { "id": "2", "reference": "   ", "matchType": "contains", "openIn": "ws-empty" },
+      { "id": "3", "reference": "example.com", "matchType": "starts-with", "openIn": "ws-unknown" }
+    ],
+    "uri": "https://example.com",
+    "fromExternal": true,
+    "expected": "ws-ext"
+  },
+  {
+    "defaultRouteExternal": "ws-ext",
+    "routes": [],
+    "uri": "https://example.com",
+    "fromExternal": false,
+    "expected": "most-recent-space"
+  },
+  {
+    "defaultRouteExternal": "little-window",
+    "routes": [
+      { "id": "1", "reference": "github", "matchType": "contains", "openIn": "ws-first" },
+      { "id": "2", "reference": "github", "matchType": "contains", "openIn": "ws-second" }
+    ],
+    "uri": "https://github.com/zen",
+    "fromExternal": false,
+    "expected": "ws-first"
+  },
+  {
+    "defaultRouteExternal": "little-window",
+    "routes": [
+      { "id": "1", "reference": "http://www.example.org/", "matchType": "equal-to", "openIn": "ws-org" }
+    ],
+    "uri": "https://example.org",
+    "fromExternal": false,
+    "expected": "ws-org"
+  }
+]

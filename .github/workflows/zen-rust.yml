@@ -1,0 +1,115 @@
+name: Zen Rust
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - "rust/**"
+      - "rust-toolchain.toml"
+      - "scripts/*rust.mjs"
+      - "src/zen/common/**"
+      - "src/zen/space-routing/**"
+      - "src/zen/split-view/**"
+      - "src/zen/tests/space_routing/**"
+      - "src/zen/tokens/**"
+      - "prefs/**"
+      - "configs/dumps/**"
+      - "locales/supported-languages"
+      - "package.json"
+      - ".github/workflows/zen-rust.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "23 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: rustup show active-toolchain && rustup component add rustfmt clippy
+      - run: cargo fmt --manifest-path rust/Cargo.toml --all --check
+      - run: cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+      - run: npm run rust:test
+      - run: npm run typecheck
+      - run: npm run tokens -- --check
+      - run: npm run tokens:rust -- --check
+      - run: npm run mac-localizations -- --check
+      - run: npm run zen:sync -- verify
+
+  upstream:
+    if: github.event_name != 'pull_request' && github.repository == 'jamez243/zenb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: zen-rust-upstream
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: dev
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Translate supported changes and list outstanding ports
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run zen:sync -- apply --with-data | tee "$RUNNER_TEMP/zen-sync.log"
+          sha=$(git rev-parse refs/zen-sync/dev)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          grep 'file(s) require review' "$RUNNER_TEMP/zen-sync.log" >> "$GITHUB_STEP_SUMMARY"
+          echo "See the sync log for the full list of files and translation results." >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$(git status --porcelain -- rust/zen-upstream/src/generated.rs prefs src/zen/tokens src/zen/common/styles/zen-tokens.css)" ]]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify generated source and browser bindings
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          npm run zen:sync -- verify
+          npm run tokens -- --check
+          npm run tokens:rust -- --check
+          npm run mac-localizations -- --check
+          npm run rust:test
+      - name: Propose tested changes for review
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          ZEN_REV: ${{ steps.sync.outputs.sha }}
+        run: |
+          set -euo pipefail
+          branch="automation/zen-rust-$ZEN_REV"
+          existing=$(gh pr list --state open --base dev --head "$branch" --json url --jq '.[0].url // empty')
+          if [[ -n "$existing" ]]; then
+            echo "Already proposed in $existing"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- rust/zen-upstream/src/generated.rs prefs src/zen/tokens src/zen/common/styles/zen-tokens.css
+          # A retry after a failed PR creation must be able to push the
+          # identical commit again without replacing anyone else's changes.
+          export GIT_AUTHOR_DATE="$(git show -s --format=%cI HEAD)"
+          export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+          git commit -m "Update Rust bindings for Zen $ZEN_REV"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --base dev --head "$branch" --title "Update Rust bindings for Zen ${ZEN_REV:0:12}" \
+            --body "Generated from https://github.com/zen-browser/desktop/commit/$ZEN_REV. Rust tests, Wasm adapter tests, token and localization checks passed. Review changed preferences and styles before merging. The [sync log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) lists changes that still need a port. No Firefox build was run by this job."

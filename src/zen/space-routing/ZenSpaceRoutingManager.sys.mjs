@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { JSONFile } from "resource://gre/modules/JSONFile.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -20,6 +21,8 @@ class nsZenSpaceRoutingManager {
   #file = null;
   #loaded = null;
   #saveFilename = "zen-space-routing.jsonlz4";
+  #routesRevision = 0;
+  #syncedRevision = -1;
 
   static SKIP_TYPE = {
     NONE: "none",
@@ -102,7 +105,7 @@ class nsZenSpaceRoutingManager {
         win.gZenWorkspaces.getWorkspaceFromId(targetRoute) ??
         win.gZenWorkspaces
           .getWorkspaces(true)
-          .find(space => space.uuid === targetRoute);
+          .find((space) => space.uuid === targetRoute);
       return workspace?.containerTabId ?? null;
     } catch (err) {
       console.error("[ZenSpaceRouting]: Error routing the startup URI:", err);
@@ -202,7 +205,7 @@ class nsZenSpaceRoutingManager {
     return !!this.getRedirectTargetWorkspaceId(
       uriString,
       currentWorkspaceId,
-      win
+      win,
     );
   }
 
@@ -273,7 +276,7 @@ class nsZenSpaceRoutingManager {
     } catch (err) {
       console.error(
         "[ZenSpaceRouting]: Error picking a window for an external URI:",
-        err
+        err,
       );
     }
 
@@ -339,7 +342,7 @@ class nsZenSpaceRoutingManager {
     } catch (err) {
       console.error(
         "[ZenSpaceRouting]: Error opening an external URI in a little window:",
-        err
+        err,
       );
       return false;
     }
@@ -362,7 +365,7 @@ class nsZenSpaceRoutingManager {
       return this.openExternalUriInLittleWindow(
         uri,
         defaultWindow,
-        triggeringPrincipal
+        triggeringPrincipal,
       );
     }
     this.openExternalUrisAfterStartup([
@@ -390,13 +393,13 @@ class nsZenSpaceRoutingManager {
           null,
           Ci.nsIBrowserDOMWindow.OPEN_DEFAULTWINDOW,
           Ci.nsIBrowserDOMWindow.OPEN_EXTERNAL,
-          principal
+          principal,
         );
       }
     } catch (err) {
       console.error(
         "[ZenSpaceRouting]: Error opening external URIs after startup:",
-        err
+        err,
       );
     }
   }
@@ -455,18 +458,16 @@ class nsZenSpaceRoutingManager {
    * @returns {boolean} True when the route's container should be applied
    */
   shouldUseRouteContainer(userContextId, fromExternal, win) {
-    if (typeof userContextId === "undefined" || fromExternal) {
-      return true;
-    }
-
     const workspaces = win?.gZenWorkspaces;
-    if (!workspaces?.workspaceEnabled) {
-      return false;
-    }
-
-    const sourceContainerId =
-      workspaces.getActiveWorkspaceFromCache()?.containerTabId ?? 0;
-    return (userContextId ?? 0) === sourceContainerId;
+    const activeContainer = workspaces?.workspaceEnabled
+      ? (workspaces.getActiveWorkspaceFromCache()?.containerTabId ?? 0)
+      : null;
+    return zenRust("useContainer", {
+      userContextId:
+        typeof userContextId === "undefined" ? null : (userContextId ?? 0),
+      fromExternal: !!fromExternal,
+      activeContainer,
+    });
   }
 
   /**
@@ -477,18 +478,15 @@ class nsZenSpaceRoutingManager {
    * @returns {SKIP_TYPE} The type of skip or null if not skipped
    */
   #shouldSkipProcessing(options, win) {
-    if (options.skipRoute || options.pinned || options.tabGroup) {
-      return nsZenSpaceRoutingManager.SKIP_TYPE.SKIPPED_TAB;
-    }
-
-    // addTab() is called for restored tabs before startup is ready, but an
-    // external link can also arrive during that window. Keep restored tabs in
-    // their saved spaces while still honoring routing for external links.
-    if (!win.gZenStartup.isReady && !options.fromExternal) {
-      return nsZenSpaceRoutingManager.SKIP_TYPE.RESTORED_TAB;
-    }
-
-    return nsZenSpaceRoutingManager.SKIP_TYPE.NONE;
+    return zenRust("skipTab", {
+      options: {
+        skipRoute: !!options?.skipRoute,
+        pinned: !!options?.pinned,
+        tabGroup: !!options?.tabGroup,
+        fromExternal: !!options?.fromExternal,
+      },
+      startupReady: !!win?.gZenStartup?.isReady,
+    });
   }
 
   /**
@@ -546,25 +544,51 @@ class nsZenSpaceRoutingManager {
    * @param {object} options - The tab creation options
    * @returns {string} Route instructions
    */
-  routeUri(uriString, options) {
-    const isExternal = options.fromExternal;
-
-    // Go over all routes and return the open type for the first match
-    const allRoutes = this.getAllRoutes();
-    for (const route of allRoutes) {
-      if (this.isRouteMatching(uriString, route)) {
-        return route.openIn;
-      }
+  routeUri(uriString, options = {}) {
+    const fromExternal = !!options?.fromExternal;
+    const routes = this.#file?.data?.routes ?? [];
+    const defaultRouteExternal = this.getDefaultExternalRoute();
+    if (!routes.length || typeof uriString !== "string") {
+      return fromExternal ? defaultRouteExternal : MOST_RECENT_SPACE_ROUTE;
     }
-
-    // If nothing matches and it's an external link,
-    // use the default external route
-    if (isExternal) {
-      return this.getDefaultExternalRoute();
+    const key = String(this.#routesRevision);
+    const buildTable = () => ({
+      defaultRouteExternal,
+      routes: routes.filter(
+        (route) =>
+          typeof route?.reference === "string" &&
+          typeof route.matchType === "string" &&
+          typeof route.openIn === "string" &&
+          (route.id === undefined || typeof route.id === "string"),
+      ),
+    });
+    if (this.#syncedRevision !== this.#routesRevision) {
+      const result = zenRust("cachedRoute", {
+        key,
+        uri: uriString,
+        fromExternal,
+        table: buildTable(),
+      });
+      this.#syncedRevision = this.#routesRevision;
+      return result;
     }
-
-    // If nothing matches, open in most recent space
-    return "most-recent-space";
+    try {
+      return zenRust("cachedRoute", {
+        key,
+        uri: uriString,
+        fromExternal,
+        table: null,
+      });
+    } catch {
+      const result = zenRust("cachedRoute", {
+        key,
+        uri: uriString,
+        fromExternal,
+        table: buildTable(),
+      });
+      this.#syncedRevision = this.#routesRevision;
+      return result;
+    }
   }
 
   /**
@@ -575,70 +599,17 @@ class nsZenSpaceRoutingManager {
    * @returns {boolean} True if the rule matches
    */
   isRouteMatching(uriString, route) {
-    if (typeof uriString !== "string" || typeof route?.reference !== "string") {
+    if (
+      typeof uriString !== "string" ||
+      typeof route?.reference !== "string" ||
+      typeof route.matchType !== "string"
+    ) {
       return false;
     }
-
-    let reference = route.reference.toLowerCase();
-    if (reference.trim() == "") {
-      return false;
-    }
-
-    const uri = uriString.toLowerCase();
-    switch (route.matchType) {
-      case "contains":
-        if (uri.includes(reference)) {
-          return true;
-        }
-        break;
-      case "equal-to":
-        if (this.#normalizeURL(uri) == this.#normalizeURL(reference)) {
-          return true;
-        }
-        break;
-      case "regex": {
-        let unmodifiedReference = route.reference;
-        try {
-          // Case insensitive match (see gh-15835)
-          const regex = new RegExp(unmodifiedReference, "i");
-          if (regex.test(uriString)) {
-            return true;
-          }
-        } catch (e) {
-          console.error(
-            "[ZenSpaceRouting] Failed to resolve regular expression:",
-            unmodifiedReference,
-            e
-          );
-        }
-        break;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Will remove any protocol sequences to normalize the url
-   *
-   * @param {string} uriString - The url
-   * @returns {string} The normalized url
-   */
-  #normalizeURL(uriString) {
-    if (!uriString) {
-      return "";
-    }
-    let clean = uriString.trim();
-
-    // Remove protocol sequences with regex
-    clean = clean.replace(/^https?:\/\//i, "");
-    clean = clean.replace(/^www\./i, "");
-
-    // If there is a trailing slash, remove
-    if (clean.endsWith("/")) {
-      clean = clean.slice(0, -1);
-    }
-
-    return clean;
+    return zenRust("matches", {
+      uri: uriString,
+      route: { reference: route.reference, matchType: route.matchType },
+    });
   }
 
   /**
@@ -681,7 +652,7 @@ class nsZenSpaceRoutingManager {
    * @returns {object|null} The route, or null if no route has the given id
    */
   getRoute(id) {
-    const idx = this.#file.data.routes.findIndex(r => r.id === id);
+    const idx = this.#file.data.routes.findIndex((r) => r.id === id);
     if (idx === -1) {
       return null;
     }
@@ -694,11 +665,12 @@ class nsZenSpaceRoutingManager {
    * @param {object} route - The updated route
    */
   updateRoute(route) {
-    const idx = this.#file.data.routes.findIndex(r => r.id === route.id);
+    const idx = this.#file.data.routes.findIndex((r) => r.id === route.id);
     if (idx === -1) {
       return;
     }
     this.#file.data.routes[idx] = structuredClone(route);
+    this.#routesRevision++;
   }
 
   /**
@@ -709,6 +681,7 @@ class nsZenSpaceRoutingManager {
   createNewRoute() {
     const newRoute = this.getEmptyRoute();
     this.#file.data.routes.push(newRoute);
+    this.#routesRevision++;
 
     return structuredClone(newRoute);
   }
@@ -719,11 +692,12 @@ class nsZenSpaceRoutingManager {
    * @param {string} id - The given id
    */
   removeRoute(id) {
-    const objWithIdIndex = this.#file.data.routes.findIndex(r => r.id === id);
+    const objWithIdIndex = this.#file.data.routes.findIndex((r) => r.id === id);
     if (objWithIdIndex === -1) {
       return;
     }
     this.#file.data.routes.splice(objWithIdIndex, 1);
+    this.#routesRevision++;
   }
 
   /**
@@ -738,6 +712,7 @@ class nsZenSpaceRoutingManager {
    */
   setDefaultExternalRoute(routeType) {
     this.#file.data.defaultRouteExternal = routeType;
+    this.#routesRevision++;
   }
 
   /**
@@ -747,8 +722,9 @@ class nsZenSpaceRoutingManager {
    */
   saveRoutes() {
     this.#file.data.routes = this.#file.data.routes.filter(
-      route => route.reference.trim() !== ""
+      (route) => route.reference.trim() !== "",
     );
+    this.#routesRevision++;
     this.#writeToDisk();
   }
 
@@ -787,6 +763,7 @@ class nsZenSpaceRoutingManager {
     });
 
     await this.#file.load();
+    this.#routesRevision++;
   }
 
   /**

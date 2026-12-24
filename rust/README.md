@@ -1,0 +1,48 @@
+# Zen Rust Workspace
+
+This workspace hosts the Rust ports of pure Zen Browser logic, build/maintenance tooling, and the upstream synchronization CLI. Firefox/Gecko remains the browser engine; browser-facing Rust logic compiles to `wasm32-unknown-unknown` and is loaded synchronously by `src/zen/common/sys/ZenRust.sys.mjs`.
+
+## Crates
+
+| Crate | Purpose |
+| --- | --- |
+| `zen-routing` | Pure Space Routing rules, URL normalization, tab skip checks, container override policy, and cached routing table evaluation (uses Gecko's `RegExp` on `wasm32` so regex engine stays out of the Wasm bundle). |
+| `zen-core` | Split-view layout tree construction/geometry/resize/move math (`ZenViewSplitter.mjs`) and Boosts Oklab duotone/invert color filtering (`nsZenBoostsColorFilter.cpp`). |
+| `zen-tokens` | Compiles `src/zen/tokens/**/*.tokens.json` into `zen-tokens.css`, `tokens-studio.json`, and Rust token tables (`--check` verifies byte-for-byte parity). |
+| `zen-dumps` | Filters `configs/dumps/*.json` into Firefox remote settings dumps (`scripts/update_service_dumps.py` replacement). |
+| `zen-localizations` | Maintains `CFBundleLocalizations` in `src/browser/app/macbuild/Contents/Info-plist-in.patch` (`scripts/update_mac_localizations.py` replacement). |
+| `zen-generate` | Translates `surfer.json`, `prefs/**/*.yaml`, and the `ZenUpdates.mjs` notification policy (fail-closed) into deterministic Rust source. |
+| `zen-upstream` | Holds the generated upstream snapshot (`src/generated.rs`) separately from fork overrides. |
+| `zen-sync` | Tracks `zen-browser/desktop` `dev`, validates/applies supported Rust and data updates without checking out untrusted upstream code, and flags remaining diffs for manual review. |
+| `zen-browser` | Shared JSON dispatcher (`rlib` + `cdylib`) wired into Gecko via `ZenRust.sys.mjs` and `scripts/build_rust.mjs`. |
+
+## Common Commands
+
+Run from the repository root:
+
+```bash
+npm run rust:build                  # Build release Wasm and write ignored ZenRustBinary.sys.mjs
+npm run rust:test                   # Run all Rust tests, build Wasm, and run Node adapter tests
+npm run tokens:rust -- --check      # Verify zen-tokens.css and tokens-studio.json match Rust output
+npm run mac-localizations -- --check # Verify macOS Info.plist localization patch
+npm run typecheck                   # Run TypeScript checks across src/zen
+cargo fmt --manifest-path rust/Cargo.toml --all --check
+cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+```
+
+## Upstream Synchronization (`zen-sync`)
+
+`rust/reviewed-revision` tracks the last upstream `zen-browser/desktop` `dev` commit manually reviewed for JS, C++, patch, and asset changes. `rust/zen-upstream/src/generated.rs` records the upstream commit SHA used to generate the snapshot.
+
+```bash
+npm run zen:sync -- check                          # Fetch upstream dev and report translatable + review items
+npm run zen:sync -- verify                         # Verify generated.rs matches its recorded upstream revision
+npm run zen:sync -- apply                          # Regenerate and validate generated.rs from upstream dev
+npm run zen:sync -- apply --with-data              # Also sync prefs/ and tokens/ (refuses dirty local files)
+npm run zen:sync -- check --rev <40-hex-sha>       # Check against a locally available commit SHA
+npm run zen:sync -- apply --rev <40-hex-sha>       # Apply from a locally available commit SHA
+```
+
+Changes to `src/zen/common/modules/ZenUpdates.mjs` are parsed strictly: if constants or the notification guard change, generation fails closed until `zen-generate` is updated. Changes to `surfer.json`, JS, C++, patches, and assets always appear under `Review` with crate hints so automated updates never silently acknowledge unported behavior.
+
+The GitHub Actions workflow `.github/workflows/zen-rust.yml` runs the PR test suite and checks upstream `dev` daily, opening a PR on `automation/zen-rust-<sha>` whenever verified declarative updates are available.
