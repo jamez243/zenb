@@ -172,6 +172,11 @@ fn apply_verify_check_with_data_and_safety_guards() {
         "src/zen/space-routing/ZenSpaceRoutingManager.sys.mjs",
         "// v2\n",
     );
+    write_file(
+        root,
+        "src/zen/urlbar/ZenSiteSearchDump.json",
+        r##"{ "sites": [{ "id": "gh", "name": "GitHub", "domains": ["github.com"], "keywords": ["gh"], "searchUrl": "https://github.com/search?q={searchTerms}", "color": "#8250df" }] }"##,
+    );
     git(
         root,
         &["add", "-A", "--", "surfer.json", "prefs", "src/zen"],
@@ -189,6 +194,7 @@ fn apply_verify_check_with_data_and_safety_guards() {
         let content = git(root, &["show", &format!("{base}:{rel}")]);
         write_file(root, rel, &content);
     }
+    let _ = fs::remove_file(root.join("src/zen/urlbar/ZenSiteSearchDump.json"));
 
     // check reports pending review with crate hint and does not modify snapshot.
     let check = run_sync(root, &["check", "--rev", &target]);
@@ -199,6 +205,10 @@ fn apply_verify_check_with_data_and_safety_guards() {
     );
     let check_stdout = String::from_utf8(check.stdout).unwrap();
     assert!(check_stdout.contains("Translate \"surfer.json\""));
+    assert!(
+        check_stdout.contains("Translate \"src/zen/urlbar/ZenSiteSearchDump.json\""),
+        "{check_stdout}"
+    );
     assert!(check_stdout.contains("Review \"surfer.json\" -> release config"));
     assert!(check_stdout.contains(
         "Review \"src/zen/space-routing/ZenSpaceRoutingManager.sys.mjs\" -> zen-routing"
@@ -246,6 +256,11 @@ fn apply_verify_check_with_data_and_safety_guards() {
         fs::read_to_string(root.join(zen_tokens::CSS_REL_PATH))
             .unwrap()
             .contains("4px")
+    );
+    assert!(
+        fs::read_to_string(root.join("src/zen/urlbar/ZenSiteSearchDump.json"))
+            .unwrap()
+            .contains("\"github.com\"")
     );
 
     // Idempotent second run.

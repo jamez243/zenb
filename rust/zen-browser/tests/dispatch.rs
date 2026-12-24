@@ -141,4 +141,142 @@ fn dispatches_every_request_variant_and_reports_invalid_json() {
         }))["value"],
         true
     );
+
+    let ctx = json!({
+        "isDarkMode": false,
+        "canBeTransparent": false,
+        "allowTransparencyOnSidebar": false,
+        "currentOpacity": 0.5,
+        "minOpacity": 0.0,
+        "maxOpacity": 1.0,
+        "darkModeBias": 0.5,
+        "useSystemColors": false,
+        "platform": "linux"
+    });
+    assert_eq!(
+        call(json!({ "op": "gradientBuild", "colors": [], "forToolbar": false, "ctx": ctx }))["value"],
+        "#e9e9e9"
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientShouldBeDark", "accent": [10, 10, 10], "ctx": ctx }))["value"],
+        false
+    );
+    let mut opaque_ctx = ctx.clone();
+    opaque_ctx["currentOpacity"] = json!(1.0);
+    assert_eq!(
+        call(json!({ "op": "gradientShouldBeDark", "accent": [10, 10, 10], "ctx": opaque_ctx }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientContrastRatio", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255] }))
+            ["value"],
+        21.0
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "gradientAccentColor", "accent": [100, 100, 100], "isDarkMode": false, "windowIsDark": false })
+        )["value"],
+        "rgb(100, 100, 100)"
+    );
+    assert!(
+        call(json!({ "op": "gradientShadedDark", "rgb": [240, 200, 180] }))["value"].is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientMixLinear", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255], "t": 0.5 }))["value"].is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientMixOklab", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255], "t": 0.5 }))["value"].is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientMixBase", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255], "t": 0.5, "via": null }))["value"].is_array()
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientLuminance", "rgb": [0, 0, 0] }))["value"],
+        0.0
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "gradientBlendColors", "rgb1": [100, 100, 100], "rgb2": [0, 0, 0], "percentage": 50.0 })
+        )["value"],
+        json!([50, 50, 50])
+    );
+    assert!(
+        call(json!({ "op": "gradientTitleColors", "accent": [100, 100, 100] }))["value"]["light"]
+            .is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientToolbarTextStyles", "accent": [100, 100, 100], "isDarkMode": true }))["value"]["--toolbox-textcolor"].is_string()
+    );
+
+    let recorded = call(json!({
+        "op": "learnerRecord",
+        "inputs": {},
+        "input": "Set",
+        "now": 1000.0
+    }))["value"]
+        .clone();
+    assert_eq!(recorded["set"], json!([1.0, 1000.0]));
+    assert_eq!(
+        call(json!({
+            "op": "learnerRank",
+            "inputs": recorded,
+            "query": "settings",
+            "now": 1000.0
+        }))["value"],
+        json!({ "score": 1.0, "habitual": true })
+    );
+
+    assert_eq!(
+        call(json!({ "op": "siteSearchById", "id": "youtube" }))["value"]["name"],
+        "YouTube"
+    );
+    assert_eq!(
+        call(json!({ "op": "siteSearchMatch", "typed": "yt", "value": "", "engines": [] }))["value"]
+            ["id"],
+        "youtube"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "siteSearchUrl",
+            "searchUrl": "https://www.youtube.com/results?search_query={searchTerms}",
+            "query": "cute cats & dogs"
+        }))["value"],
+        "https://www.youtube.com/results?search_query=cute%20cats%20%26%20dogs"
+    );
+
+    assert_eq!(
+        call(
+            json!({ "op": "kbsNormalizeModifiers", "names": ["meta", "shift"], "platform": "macosx" })
+        )["value"],
+        "accel,shift"
+    );
+    let binding = call(json!({
+        "op": "kbsBindingFrom",
+        "names": ["ctrl"],
+        "key": "k",
+        "keycode": null,
+        "platform": "linux"
+    }))["value"]
+        .clone();
+    assert_eq!(binding, json!({ "modifiers": "accel", "key": "K" }));
+    assert_eq!(
+        call(json!({
+            "op": "kbsSameBinding",
+            "a": binding,
+            "b": { "modifiers": "accel", "key": "k" },
+            "platform": "linux"
+        }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "kbsDefaultConflict", "id": "zen-copy-url" }))["value"],
+        "zen"
+    );
+    assert_eq!(
+        call(json!({ "op": "kbsDefaultConflicts" }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        51
+    );
 }

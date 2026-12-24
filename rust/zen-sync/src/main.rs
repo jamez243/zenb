@@ -82,6 +82,14 @@ fn review_hint(path: &str) -> &'static str {
         " -> zen-core::split"
     } else if path == "src/zen/boosts/nsZenBoostsColorFilter.cpp" {
         " -> zen-core::boosts"
+    } else if path == "src/zen/spaces/ZenGradientGenerator.mjs" {
+        " -> zen-core::gradient"
+    } else if path == "src/zen/urlbar/ZenSiteSearch.sys.mjs"
+        || path == "src/zen/urlbar/ZenUBResultsLearner.sys.mjs"
+    {
+        " -> zen-core::urlbar"
+    } else if path == "src/zen/kbs/ZenKeyboardShortcuts.sys.mjs" {
+        " -> zen-core::kbs"
     } else if path.starts_with("configs/dumps/") || path == "scripts/update_service_dumps.py" {
         " -> zen-dumps"
     } else if path == "locales/supported-languages" || path == "scripts/update_mac_localizations.py"
@@ -138,6 +146,7 @@ fn extract(rev: &str, root: &Path) -> Result<()> {
         "prefs",
         "surfer.json",
         POLICY,
+        zen_generate::SITE_SEARCH_PATH,
         "src/zen/tokens",
     ])?;
     let mut total = 0usize;

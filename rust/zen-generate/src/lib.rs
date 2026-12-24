@@ -13,12 +13,14 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use schema::{Preference, SurferConfig};
+use schema::{Preference, SiteSearchDump, SurferConfig};
 
 pub use update::{UPDATE_PATH, generate_update_policy};
 
+pub const SITE_SEARCH_PATH: &str = "src/zen/urlbar/ZenSiteSearchDump.json";
+
 pub fn supports(path: &Path) -> bool {
-    if path == Path::new("surfer.json") {
+    if path == Path::new("surfer.json") || path == Path::new(SITE_SEARCH_PATH) {
         return true;
     }
     path.starts_with("prefs")
@@ -166,5 +168,79 @@ pub fn pref(name: &str) -> Option<&'static PrefDef> {
 }
 "#,
     );
+
+    let site_search_path = root.join(SITE_SEARCH_PATH);
+    if site_search_path.is_file() {
+        out.push_str(&generate_site_search(&site_search_path)?);
+    }
+    Ok(out)
+}
+
+fn is_valid_hex_color(color: &str) -> bool {
+    color.len() == 7
+        && color.starts_with('#')
+        && color.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+}
+
+fn generate_site_search(path: &Path) -> Result<String, Box<dyn Error>> {
+    let dump: SiteSearchDump = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::from(
+        r#"
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiteSearchDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub domains: &'static [&'static str],
+    pub keywords: &'static [&'static str],
+    pub search_url: &'static str,
+    pub color: &'static str,
+}
+
+#[allow(dead_code)]
+pub static SITE_SEARCH_SITES: &[SiteSearchDef] = &[
+"#,
+    );
+    for site in dump.sites {
+        if site.id.is_empty() || site.name.is_empty() {
+            return Err(format!("{SITE_SEARCH_PATH}: site entry missing id or name").into());
+        }
+        if !seen.insert(site.id.clone()) {
+            return Err(format!("{SITE_SEARCH_PATH}: duplicate site id {:?}", site.id).into());
+        }
+        if !site.search_url.starts_with("https://") || !site.search_url.contains("{searchTerms}") {
+            return Err(format!(
+                "{SITE_SEARCH_PATH}: invalid searchUrl {:?} for {:?}",
+                site.search_url, site.id
+            )
+            .into());
+        }
+        if !is_valid_hex_color(&site.color) {
+            return Err(format!(
+                "{SITE_SEARCH_PATH}: invalid color {:?} for {:?}",
+                site.color, site.id
+            )
+            .into());
+        }
+        let domains = site
+            .domains
+            .iter()
+            .map(|d| format!("{d:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let keywords = site
+            .keywords
+            .iter()
+            .map(|k| format!("{k:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "    SiteSearchDef {{ id: {:?}, name: {:?}, domains: &[{domains}], keywords: &[{keywords}], search_url: {:?}, color: {:?} }},",
+            site.id, site.name, site.search_url, site.color
+        );
+    }
+    out.push_str("];\n");
     Ok(out)
 }

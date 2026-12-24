@@ -3,30 +3,16 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { nsZenMultiWindowFeature } from "chrome://browser/content/zen-components/ZenCommonUtils.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const kMinLayerAlpha = 0.2;
 const kMaxLayerAlpha = 0.88;
 const kMinTranslucentLayerAlpha = 0.85;
 const kMinWindowAlpha = 0.35;
 const kMaxWindowAlpha = 1;
-const kTextOpacity = 0.9;
-const kTextTint = 0.14;
 const kMaxUnderlayMix = 0.18;
-const kGradientStops = 12;
-const kGradientChroma = 0;
-const kGradientHueEase = 0;
-const kBaseGradientStart = 0;
-const kBaseGradientEnd = 0.75;
-const kOverlayStart = 0;
-const kOverlayEnd = 1;
-const kOverlayMaxAlpha = 0.9;
-const kOverlayStrips = 64;
-const kOverlayAngle = 180;
-const kOverlayReferenceAspect = 16 / 10;
 const kDarkUnderlay = Object.freeze([19, 19, 19]);
 const kLightUnderlay = Object.freeze([255, 255, 255]);
-const kShadedDarkLuminance = 0.1;
-const kCustomGradientAngle = -30;
 const kTextures = ["none", "grain", "sand", "denim", "tweed"];
 const kDefaultTexture = "grain";
 const kGrainDefault = 10 / 16;
@@ -44,173 +30,6 @@ const kBlankWindowColors = {
 
 // Private windows always use the same dark color.
 const kPrivateWindowColors = [[11, 10, 11]];
-
-function toLinear(c) {
-  const a = Math.abs(c);
-  return (
-    Math.sign(c) * (a <= 0.04045 ? a / 12.92 : ((a + 0.055) / 1.055) ** 2.4)
-  );
-}
-
-function toGamma(c) {
-  const a = Math.abs(c);
-  return (
-    Math.sign(c) * (a <= 0.0031308 ? a * 12.92 : 1.055 * a ** (1 / 2.4) - 0.055)
-  );
-}
-
-function srgbToLinear(channel) {
-  return toLinear(channel / 255);
-}
-
-function linearToSrgb(c) {
-  return Math.min(255, Math.max(0, toGamma(c) * 255));
-}
-
-function rgbToOklab(color) {
-  const r = color[0];
-  const g = color[1];
-  const b = color[2];
-  const lr = srgbToLinear(r);
-  const lg = srgbToLinear(g);
-  const lb = srgbToLinear(b);
-  const l = Math.cbrt(
-    0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
-  );
-  const m = Math.cbrt(
-    0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
-  );
-  const s = Math.cbrt(
-    0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
-  );
-  return [
-    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-  ];
-}
-
-function oklabToRgb(color) {
-  const labL = color[0];
-  const labA = color[1];
-  const labB = color[2];
-  const l = (labL + 0.3963377774 * labA + 0.2158037573 * labB) ** 3;
-  const m = (labL - 0.1055613458 * labA - 0.0638541728 * labB) ** 3;
-  const s = (labL - 0.0894841775 * labA - 1.291485548 * labB) ** 3;
-  const lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-  return [linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb)];
-}
-
-function clampUnit(value) {
-  return Math.min(1, Math.max(0, value));
-}
-
-function srgbToDisplayP3([red, green, blue]) {
-  const r = toLinear(red);
-  const g = toLinear(green);
-  const b = toLinear(blue);
-  return [
-    toGamma(0.8224621 * r + 0.177538 * g),
-    toGamma(0.0331941 * r + 0.9668058 * g),
-    toGamma(0.0170827 * r + 0.0723974 * g + 0.9105199 * b),
-  ];
-}
-
-function displayP3ToSrgb([red, green, blue]) {
-  const r = toLinear(red);
-  const g = toLinear(green);
-  const b = toLinear(blue);
-  return [
-    toGamma(1.2249401 * r - 0.2249404 * g),
-    toGamma(-0.0420569 * r + 1.0420571 * g),
-    toGamma(-0.0196376 * r - 0.0786361 * g + 1.0982735 * b),
-  ];
-}
-
-function displayP3Luminance([r, g, b]) {
-  return (
-    0.2289746 * toLinear(r) + 0.6917385 * toLinear(g) + 0.0792869 * toLinear(b)
-  );
-}
-
-function unitHue(r, g, b) {
-  const max = Math.max(r, g, b);
-  const delta = max - Math.min(r, g, b);
-  if (delta <= 0.00001) {
-    return 0;
-  }
-  let hue;
-  if (max === r) {
-    hue = ((g - b) / delta) % 6;
-  } else if (max === g) {
-    hue = (b - r) / delta + 2;
-  } else {
-    hue = (r - g) / delta + 4;
-  }
-  hue /= 6;
-  return hue < 0 ? hue + 1 : hue;
-}
-
-function pureHue(hue) {
-  const sector = Math.floor(hue * 6);
-  const f = hue * 6 - sector;
-  return [
-    [1, f, 0],
-    [1 - f, 1, 0],
-    [0, 1, f],
-    [0, 1 - f, 1],
-    [f, 0, 1],
-    [1, 0, 1 - f],
-  ][((sector % 6) + 6) % 6];
-}
-
-function unitRgbToHsl([r, g, b]) {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  const lightness = (max + min) / 2;
-  if (delta <= 0.00001) {
-    return [0, 0, lightness];
-  }
-  const saturation =
-    lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
-  return [unitHue(r, g, b), saturation, lightness];
-}
-
-function unitHslToRgb(hue, saturation, lightness) {
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-  if (chroma <= 0) {
-    return [lightness, lightness, lightness];
-  }
-  const floor = lightness - chroma / 2;
-  return pureHue(hue).map(channel => floor + channel * chroma);
-}
-
-function shadedDarkTone(rgb) {
-  const p3 = srgbToDisplayP3(rgb.map(channel => channel / 255));
-  const [hue, saturation, initialLightness] = unitRgbToHsl(p3);
-  let lightness = initialLightness;
-  const luminanceAt = value =>
-    displayP3Luminance(unitHslToRgb(hue, saturation, value));
-  if (luminanceAt(lightness) > kShadedDarkLuminance) {
-    let low = 0;
-    let high = lightness;
-    for (let i = 0; i < 40; i++) {
-      const middle = (low + high) / 2;
-      if (luminanceAt(middle) < kShadedDarkLuminance) {
-        low = middle;
-      } else {
-        high = middle;
-      }
-    }
-    lightness = (low + high) / 2;
-  }
-  return displayP3ToSrgb(unitHslToRgb(hue, saturation, lightness)).map(
-    channel => Math.round(clampUnit(channel) * 255)
-  );
-}
 
 function parseSinePath(pathStr) {
   const points = [];
@@ -1682,79 +1501,33 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return kMaxUnderlayMix * this.layerIntensity ** 2;
   }
 
-  // The underlay is white in a light theme and near black in a dark one, so
-  // this lightens or deepens the colour, whichever direction moves it away
-  // from the text that sits on it.
-  #withUnderlay(rgb) {
-    const mix = this.underlayMix;
-    if (!mix) {
-      return rgb;
-    }
-    const underlay = this.underlay;
-    return rgb.map((channel, i) => channel * (1 - mix) + underlay[i] * mix);
-  }
-
-  #compositeExact(rgb, alpha) {
-    const underlay = this.underlay;
-    return rgb.map((channel, i) => channel * alpha + underlay[i] * (1 - alpha));
+  #gradientContext() {
+    return {
+      isDarkMode: this.isDarkMode,
+      canBeTransparent: this.canBeTransparent,
+      allowTransparencyOnSidebar: this.#allowTransparencyOnSidebar,
+      currentOpacity: this.currentOpacity,
+      minOpacity: lazy.MIN_OPACITY,
+      maxOpacity: lazy.MAX_OPACITY,
+      darkModeBias: parseFloat(this.darkModeBias) || 0,
+      useSystemColors: Services.prefs.getBoolPref(
+        "zen.theme.use-system-colors",
+        false
+      ),
+      platform: AppConstants.platform,
+    };
   }
 
   mixInLinear(rgb1, rgb2, t) {
-    return rgb1.map((v, i) =>
-      linearToSrgb(
-        srgbToLinear(v) + (srgbToLinear(rgb2[i]) - srgbToLinear(v)) * t
-      )
-    );
+    return zenRust("gradientMixLinear", { rgb1, rgb2, t });
   }
 
   mixBase(rgb1, rgb2, t, via = null) {
-    const lab1 = rgbToOklab(rgb1);
-    const lab2 = rgbToOklab(rgb2);
-    const plain = lab1.map((v, i) => v + (lab2[i] - v) * t);
-    const [c1, c2] = [
-      Math.hypot(lab1[1], lab1[2]),
-      Math.hypot(lab2[1], lab2[2]),
-    ];
-    const [h1, h2] = [
-      Math.atan2(lab1[2], lab1[1]),
-      Math.atan2(lab2[2], lab2[1]),
-    ];
-    const wrap = angle => {
-      while (angle > Math.PI) {
-        angle -= 2 * Math.PI;
-      }
-      while (angle < -Math.PI) {
-        angle += 2 * Math.PI;
-      }
-      return angle;
-    };
-    let dh = wrap(h2 - h1);
-    const labVia = via && rgbToOklab(via);
-    if (labVia && Math.hypot(labVia[1], labVia[2]) > 1e-4) {
-      const toVia = wrap(Math.atan2(labVia[2], labVia[1]) - h1);
-      const onShortArc =
-        dh >= 0 ? toVia >= 0 && toVia <= dh : toVia <= 0 && toVia >= dh;
-      if (!onShortArc) {
-        dh -= Math.sign(dh || 1) * 2 * Math.PI;
-      }
-    }
-    // Ease the hue so the gradient lingers near both end hues and crosses the
-    // ones in between more quickly, keeping them a tint rather than a band.
-    const smooth = t * t * (3 - 2 * t);
-    const eased = t + (smooth - t) * kGradientHueEase;
-    // A colour with no chroma has no hue of its own, so follow the other one.
-    const hue = c1 < 1e-4 ? h2 : c2 < 1e-4 ? h1 : h1 + dh * eased;
-    const chroma = c1 + (c2 - c1) * t;
-    const vivid = [plain[0], chroma * Math.cos(hue), chroma * Math.sin(hue)];
-    return oklabToRgb(
-      plain.map((v, i) => v + (vivid[i] - v) * kGradientChroma)
-    );
+    return zenRust("gradientMixBase", { rgb1, rgb2, t, via: via ?? null });
   }
 
   mixInOklab(rgb1, rgb2, t) {
-    const lab1 = rgbToOklab(rgb1);
-    const lab2 = rgbToOklab(rgb2);
-    return oklabToRgb(lab1.map((v, i) => v + (lab2[i] - v) * t));
+    return zenRust("gradientMixOklab", { rgb1, rgb2, t });
   }
 
   #colorToRGB(color) {
@@ -1765,245 +1538,39 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return rgba ? [rgba.r, rgba.g, rgba.b] : [0, 0, 0];
   }
 
-  #isTranslucent(forToolbar = false) {
-    return forToolbar
-      ? this.#allowTransparencyOnSidebar
-      : this.canBeTransparent;
-  }
-
-  #paint(rgb, forToolbar = false) {
-    return this.#compositeExact(
-      this.#withUnderlay(rgb),
-      this.#paintAlpha(forToolbar)
-    );
-  }
-
-  #paintAlpha(forToolbar = false) {
-    return this.#isTranslucent(forToolbar)
-      ? this.translucentLayerAlpha
-      : this.layerAlpha;
-  }
-
-  #colorStop(rgb, forToolbar = false, alphaScale = 1) {
-    const [r, g, b] = this.compositeOverUnderlay(
-      this.#withUnderlay(rgb),
-      this.#paintAlpha(forToolbar)
-    );
-    if (this.#isTranslucent(forToolbar)) {
-      const alpha = this.windowAlpha * alphaScale;
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-    return alphaScale === 1
-      ? `rgb(${r}, ${g}, ${b})`
-      : `rgba(${r}, ${g}, ${b}, ${alphaScale})`;
-  }
-
-  #baseMixAt(u, v) {
-    const tan = 1 / kOverlayReferenceAspect;
-    const dx = Math.min(1, 1 / tan);
-    const dy = Math.min(1, tan);
-    const ax = 0.5 - dx / 2;
-    const ay = 0.5 - dy / 2;
-    const t = Math.min(
-      1,
-      Math.max(0, ((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy))
-    );
-    return Math.min(
-      1,
-      Math.max(
-        0,
-        (t - kBaseGradientStart) / (kBaseGradientEnd - kBaseGradientStart)
-      )
-    );
-  }
-
-  #overlayLayers(rgbs, forToolbar = false) {
-    const layers = [];
-    const width = `round(up, var(--zen-gradient-width) / ${kOverlayStrips}, 1px)`;
-    for (let i = 0; i < kOverlayStrips; i++) {
-      const u = (i + 0.5) / kOverlayStrips;
-      const stops = [`transparent ${kOverlayStart * 100}%`];
-      for (let j = 1; j < kGradientStops; j++) {
-        const t = j / (kGradientStops - 1);
-        const v = kOverlayStart + t * (kOverlayEnd - kOverlayStart);
-        const base = this.mixBase(
-          rgbs[0],
-          rgbs[1],
-          this.#baseMixAt(u, v),
-          rgbs[2]
-        );
-        const [color, alpha] = this.#solveOverlayStop(
-          base,
-          rgbs[2],
-          t,
-          forToolbar
-        );
-        stops.push(
-          `${this.#paintedStop(color, alpha, forToolbar)} ${(v * 100).toFixed(1)}%`
-        );
-      }
-      layers.push(
-        `linear-gradient(${kOverlayAngle}deg, ${stops.join(", ")}) calc(${i} * ${width}) 0 / ${width} 100% no-repeat`
-      );
-    }
-    return layers;
-  }
-
-  #solveOverlayStop(base, overlay, t, forToolbar = false) {
-    const under = this.#paint(base, forToolbar);
-    const target = this.#paint(
-      this.mixInLinear(base, overlay, t * kOverlayMaxAlpha),
-      forToolbar
-    );
-    let alpha = t * kOverlayMaxAlpha;
-    for (let channel = 0; channel < 3; channel++) {
-      const u = under[channel];
-      const v = target[channel];
-      if (v < u && u > 0) {
-        alpha = Math.max(alpha, (u - v) / u);
-      } else if (v > u && u < 255) {
-        alpha = Math.max(alpha, (v - u) / (255 - u));
-      }
-    }
-    alpha = Math.min(1, alpha);
-    const color = target.map((v, channel) =>
-      Math.min(255, Math.max(0, (v - under[channel] * (1 - alpha)) / alpha))
-    );
-    return [color, alpha];
-  }
-
-  #paintedStop(rgb, alpha, forToolbar) {
-    const [r, g, b] = rgb.map(v => v.toFixed(2));
-    const value = this.#isTranslucent(forToolbar)
-      ? this.windowAlpha * alpha
-      : alpha;
-    return `rgba(${r}, ${g}, ${b}, ${value.toFixed(4)})`;
-  }
-
-  #getSingleRGBColor(color, forToolbar = false) {
-    // A custom colour is painted exactly as picked.
-    if (color.isCustom) {
-      return color.c;
-    }
-    return this.#colorStop(this.#colorToRGB(color), forToolbar);
-  }
-
-  luminance([r, g, b]) {
-    // These magic numbers are extracted from the wikipedia article on relative luminance
-    // https://en.wikipedia.org/wiki/Relative_luminance
-    var a = [r, g, b].map(v => {
-      v /= 255;
-      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    });
-    return a[0] * 0.2126 + a[1] * 0.7152 + a[2] * 0.0722;
+  luminance(rgb) {
+    return zenRust("gradientLuminance", { rgb });
   }
 
   contrastRatio(rgb1, rgb2) {
-    const lum1 = this.luminance(rgb1);
-    const lum2 = this.luminance(rgb2);
-    const brightest = Math.max(lum1, lum2);
-    const darkest = Math.min(lum1, lum2);
-    return (brightest + 0.05) / (darkest + 0.05);
+    return zenRust("gradientContrastRatio", { rgb1, rgb2 });
   }
 
   blendColors(rgb1, rgb2, percentage) {
-    const p = percentage / 100;
-    return [
-      Math.round(rgb1[0] * p + rgb2[0] * (1 - p)),
-      Math.round(rgb1[1] * p + rgb2[1] * (1 - p)),
-      Math.round(rgb1[2] * p + rgb2[2] * (1 - p)),
-    ];
+    return zenRust("gradientBlendColors", { rgb1, rgb2, percentage });
   }
 
   getGradient(colors, forToolbar = false) {
     const themedColors = this.themedColors(colors);
     this.useAlgo = themedColors[0]?.algorithm ?? "";
     this.#currentLightness = themedColors[0]?.lightness ?? 50;
-
-    if (themedColors.length === 0) {
-      const getBrowserBg = () => {
-        if (this.canBeTransparent) {
-          if (this.isDarkMode) {
-            return "rgba(0, 0, 0, 0.4)";
-          }
-          // On macOS (vibrancy) and Windows (Mica) a transparent light background
-          // sits over a compositor material that keeps UI text readable. Linux has no
-          // such material when zen.widget.linux.transparency is enabled, so a fully
-          // transparent light theme leaves dark UI text unreadable (gh-15334).
-          return AppConstants.platform === "linux"
-            ? "rgba(255, 255, 255, 0.4)"
-            : "transparent";
-        }
-        return this.isDarkMode ? "#131313" : "#e9e9e9";
-      };
-      return forToolbar ? this.getToolbarModifiedBase() : getBrowserBg();
-    } else if (themedColors.length === 1) {
-      return this.#getSingleRGBColor(themedColors[0], forToolbar);
-    }
-    if (themedColors.find(color => color.isCustom)) {
-      const stops = themedColors.map((color, index) => {
-        const position = (index / (themedColors.length - 1)) * 100;
-        return `${this.#getSingleRGBColor(color, forToolbar)} ${position}%`;
-      });
-      return `linear-gradient(${kCustomGradientAngle}deg, ${stops.join(", ")})`;
-    }
-    const ordered = [...themedColors].sort(
-      (a, b) => (b.isPrimary ? 1 : 0) - (a.isPrimary ? 1 : 0)
-    );
-    const rgbs = ordered.map(color => this.#colorToRGB(color));
-    const baseStops = [];
-    for (let i = 0; i < kGradientStops; i++) {
-      const position = i / (kGradientStops - 1);
-      const color = this.#colorStop(
-        this.mixBase(
-          rgbs[0],
-          rgbs[1],
-          Math.min(
-            1,
-            Math.max(
-              0,
-              (position - kBaseGradientStart) /
-                (kBaseGradientEnd - kBaseGradientStart)
-            )
-          ),
-          rgbs[2]
-        ),
-        forToolbar
-      );
-      baseStops.push(
-        `${color} calc(var(--zen-gradient-base-start) + ${position} * var(--zen-gradient-base-span))`
-      );
-    }
-    const layers = [
-      `linear-gradient(var(--zen-gradient-base-angle), ${baseStops.join(", ")}) 0 0 / 100% 100% no-repeat`,
-    ];
-    if (rgbs.length > 2) {
-      layers.unshift(...this.#overlayLayers(rgbs, forToolbar));
-    }
-    return layers.join(", ");
+    return zenRust("gradientBuild", {
+      colors: themedColors.map(color => ({
+        isCustom: !!color.isCustom,
+        isPrimary: !!color.isPrimary,
+        custom: color.isCustom ? color.c : null,
+        rgb: color.isCustom ? null : this.#colorToRGB(color),
+      })),
+      forToolbar,
+      ctx: this.#gradientContext(),
+    });
   }
 
   shouldBeDarkMode(accentColor) {
-    if (Services.prefs.getBoolPref("zen.theme.use-system-colors")) {
-      return this.isDarkMode;
-    }
-
-    const bg = this.canBeTransparent
-      ? accentColor
-      : this.compositeOverUnderlay(accentColor);
-    const titles = this.titleColors(accentColor);
-    const bias = this.canBeTransparent ? parseFloat(this.darkModeBias) || 0 : 0;
-    const darkText = this.blendColors(titles.dark, bg, kTextOpacity * 100);
-    const lightText = this.blendColors(
-      titles.light,
-      bg,
-      (kTextOpacity - bias) * 100
-    );
-
-    const darkContrast = this.contrastRatio(bg, darkText);
-    const lightContrast = this.contrastRatio(bg, lightText);
-
-    return darkContrast > lightContrast;
+    return zenRust("gradientShouldBeDark", {
+      accent: accentColor,
+      ctx: this.#gradientContext(),
+    });
   }
 
   static getTheme(
@@ -2089,38 +1656,24 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   getAccentColorForUI(accentColor, isDarkMode) {
-    let [r, g, b] = accentColor;
-    if (isDarkMode) {
-      return `rgb(${r}, ${g}, ${b})`;
-    }
-    // gh-15142: Special case for grayscale colors
-    if (r == g && g == b) {
-      return `rgb(${r}, ${g}, ${b})`;
-    }
-    const [h, s, l] = this.rgbToHsl(...accentColor);
-    const saturation = Math.min(1, s + 0.3);
-    const targetLightness = this.isDarkMode ? 0.62 : 0.42;
-    const lightness = l * 0.4 + targetLightness * 0.6;
-    [r, g, b] = this.hslToRgb(h / 360, saturation, lightness);
-    return `rgb(${r}, ${g}, ${b})`;
+    return zenRust("gradientAccentColor", {
+      accent: accentColor,
+      isDarkMode,
+      windowIsDark: this.isDarkMode,
+    });
   }
 
   titleColors(accentColor) {
-    return {
-      light: this.blendColors(accentColor, [0, 0, 0], kTextTint * 100),
-      dark: this.blendColors(accentColor, [255, 255, 255], kTextTint * 100),
-    };
+    return zenRust("gradientTitleColors", { accent: accentColor });
   }
 
   // The toolbar text colour as a style map, for the window, space elements
   // and library previews alike.
   toolbarTextStyles(accentColor, isDarkMode) {
-    const titles = this.titleColors(accentColor);
-    const [r, g, b] = isDarkMode ? titles.dark : titles.light;
-    return {
-      "--toolbox-textcolor": `rgba(${r}, ${g}, ${b}, ${kTextOpacity})`,
-      "--zen-theme-shaded-dark": `rgb(${shadedDarkTone(accentColor).join(", ")})`,
-    };
+    return zenRust("gradientToolbarTextStyles", {
+      accent: accentColor,
+      isDarkMode,
+    });
   }
 
   getMostDominantColor(allColors) {

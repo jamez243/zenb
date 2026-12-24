@@ -96,3 +96,49 @@ export default function checkForZenUpdates() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn generates_site_search_sites_and_rejects_invalid_entries() {
+    let root = temp_dir("site-search");
+    write_surfer_and_prefs(&root);
+    let dump_path = root.join(zen_generate::SITE_SEARCH_PATH);
+    fs::create_dir_all(dump_path.parent().unwrap()).unwrap();
+    fs::write(
+        &dump_path,
+        r##"{
+  "sites": [
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "domains": ["youtube.com"],
+      "keywords": ["yt", "youtube"],
+      "searchUrl": "https://www.youtube.com/results?search_query={searchTerms}",
+      "color": "#ff0033"
+    }
+  ]
+}"##,
+    )
+    .unwrap();
+    assert!(zen_generate::supports(Path::new(
+        zen_generate::SITE_SEARCH_PATH
+    )));
+    let code = zen_generate::generate(&root).unwrap();
+    assert!(code.contains("pub static SITE_SEARCH_SITES: &[SiteSearchDef]"));
+    assert!(code.contains("id: \"youtube\""));
+
+    fs::write(
+        &dump_path,
+        r##"{ "sites": [{ "id": "bad", "name": "Bad", "domains": [], "keywords": [], "searchUrl": "http://example.com/?q={searchTerms}", "color": "#ff0033" }] }"##,
+    )
+    .unwrap();
+    assert!(zen_generate::generate(&root).is_err());
+
+    fs::write(
+        &dump_path,
+        r#"{ "sites": [{ "id": "bad", "name": "Bad", "domains": [], "keywords": [], "searchUrl": "https://example.com/?q={searchTerms}", "color": "red" }] }"#,
+    )
+    .unwrap();
+    assert!(zen_generate::generate(&root).is_err());
+
+    let _ = fs::remove_dir_all(root);
+}

@@ -75,3 +75,19 @@ pub struct Preference {
     pub locked: Option<bool>,
     pub sticky: Option<bool>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SiteSearchDump {
+    pub sites: Vec<RawSiteSearchEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawSiteSearchEntry {
+    pub id: String,
+    pub name: String,
+    pub domains: Vec<String>,
+    pub keywords: Vec<String>,
+    pub search_url: String,
+    pub color: String,
+}

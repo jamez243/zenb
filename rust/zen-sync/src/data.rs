@@ -17,6 +17,9 @@ use crate::{MAX_FILE_BYTES, MAX_TOTAL_BYTES, git};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub fn is_data_file(path: &str) -> bool {
+    if path == zen_generate::SITE_SEARCH_PATH {
+        return true;
+    }
     let p = Path::new(path);
     if zen_tokens::supports(p) {
         return true;
@@ -51,6 +54,7 @@ fn parse_changes(base: &str, target: &str) -> Result<Vec<(String, String)>> {
         "--",
         "prefs",
         "src/zen/tokens",
+        zen_generate::SITE_SEARCH_PATH,
     ])?;
     let mut parts = std::str::from_utf8(&raw)?.split_terminator('\0');
     let mut out = Vec::new();

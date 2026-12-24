@@ -4,14 +4,33 @@
 
 //! Browser decisions shared by the native tests and Gecko's WebAssembly module.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zen_core::gradient::{GradientColor, GradientContext};
+use zen_core::kbs::KeyBinding;
 use zen_core::split::{GridType, Node, Side, calculate_layout_tree};
+use zen_core::urlbar::{EngineInput, SiteSearchSite};
 use zen_routing::{Route, RoutingTable, TabOptions};
 use zen_upstream as upstream;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+
+fn site_search_sites() -> Vec<SiteSearchSite> {
+    upstream::SITE_SEARCH_SITES
+        .iter()
+        .map(|s| SiteSearchSite {
+            id: s.id.to_owned(),
+            name: s.name.to_owned(),
+            domains: s.domains.iter().map(|d| (*d).to_owned()).collect(),
+            keywords: s.keywords.iter().map(|k| (*k).to_owned()).collect(),
+            search_url: s.search_url.to_owned(),
+            color: s.color.to_owned(),
+        })
+        .collect()
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -74,6 +93,100 @@ enum Request {
         testing: bool,
         enabled: bool,
     },
+    GradientShadedDark {
+        rgb: [f64; 3],
+    },
+    GradientMixLinear {
+        rgb1: [f64; 3],
+        rgb2: [f64; 3],
+        t: f64,
+    },
+    GradientMixOklab {
+        rgb1: [f64; 3],
+        rgb2: [f64; 3],
+        t: f64,
+    },
+    GradientMixBase {
+        rgb1: [f64; 3],
+        rgb2: [f64; 3],
+        t: f64,
+        via: Option<[f64; 3]>,
+    },
+    GradientLuminance {
+        rgb: [f64; 3],
+    },
+    GradientContrastRatio {
+        rgb1: [f64; 3],
+        rgb2: [f64; 3],
+    },
+    GradientBlendColors {
+        rgb1: [f64; 3],
+        rgb2: [f64; 3],
+        percentage: f64,
+    },
+    GradientBuild {
+        colors: Vec<GradientColor>,
+        for_toolbar: bool,
+        ctx: GradientContext,
+    },
+    GradientShouldBeDark {
+        accent: [f64; 3],
+        ctx: GradientContext,
+    },
+    GradientAccentColor {
+        accent: [f64; 3],
+        is_dark_mode: bool,
+        window_is_dark: bool,
+    },
+    GradientTitleColors {
+        accent: [f64; 3],
+    },
+    GradientToolbarTextStyles {
+        accent: [f64; 3],
+        is_dark_mode: bool,
+    },
+    LearnerRecord {
+        inputs: BTreeMap<String, [f64; 2]>,
+        input: String,
+        now: f64,
+    },
+    LearnerRank {
+        inputs: BTreeMap<String, [f64; 2]>,
+        query: String,
+        now: f64,
+    },
+    SiteSearchById {
+        id: String,
+    },
+    SiteSearchMatch {
+        typed: String,
+        value: String,
+        #[serde(default)]
+        engines: Vec<EngineInput>,
+    },
+    SiteSearchUrl {
+        search_url: String,
+        query: String,
+    },
+    KbsNormalizeModifiers {
+        names: Vec<String>,
+        platform: String,
+    },
+    KbsBindingFrom {
+        names: Vec<String>,
+        key: Option<String>,
+        keycode: Option<String>,
+        platform: String,
+    },
+    KbsSameBinding {
+        a: KeyBinding,
+        b: KeyBinding,
+        platform: String,
+    },
+    KbsDefaultConflict {
+        id: String,
+    },
+    KbsDefaultConflicts,
 }
 
 fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'static str> {
@@ -156,6 +269,95 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
             testing,
             enabled
         )),
+        Request::GradientShadedDark { rgb } => json!(zen_core::gradient::shaded_dark_tone(rgb)),
+        Request::GradientMixLinear { rgb1, rgb2, t } => {
+            json!(zen_core::gradient::mix_in_linear(rgb1, rgb2, t))
+        }
+        Request::GradientMixOklab { rgb1, rgb2, t } => {
+            json!(zen_core::gradient::mix_in_oklab(rgb1, rgb2, t))
+        }
+        Request::GradientMixBase { rgb1, rgb2, t, via } => {
+            json!(zen_core::gradient::mix_base(rgb1, rgb2, t, via))
+        }
+        Request::GradientLuminance { rgb } => json!(zen_core::gradient::luminance(rgb)),
+        Request::GradientContrastRatio { rgb1, rgb2 } => {
+            json!(zen_core::gradient::contrast_ratio(rgb1, rgb2))
+        }
+        Request::GradientBlendColors {
+            rgb1,
+            rgb2,
+            percentage,
+        } => json!(zen_core::gradient::blend_colors(rgb1, rgb2, percentage)),
+        Request::GradientBuild {
+            colors,
+            for_toolbar,
+            ctx,
+        } => json!(zen_core::gradient::build_gradient(
+            &colors,
+            for_toolbar,
+            &ctx
+        )),
+        Request::GradientShouldBeDark { accent, ctx } => {
+            json!(zen_core::gradient::should_be_dark_mode(accent, &ctx))
+        }
+        Request::GradientAccentColor {
+            accent,
+            is_dark_mode,
+            window_is_dark,
+        } => json!(zen_core::gradient::accent_color_for_ui(
+            accent,
+            is_dark_mode,
+            window_is_dark
+        )),
+        Request::GradientTitleColors { accent } => json!(zen_core::gradient::title_colors(accent)),
+        Request::GradientToolbarTextStyles {
+            accent,
+            is_dark_mode,
+        } => json!(zen_core::gradient::toolbar_text_styles(
+            accent,
+            is_dark_mode
+        )),
+        Request::LearnerRecord { inputs, input, now } => {
+            json!(zen_core::urlbar::learner_record(&inputs, &input, now))
+        }
+        Request::LearnerRank { inputs, query, now } => {
+            json!(zen_core::urlbar::learner_rank(&inputs, &query, now))
+        }
+        Request::SiteSearchById { id } => {
+            json!(site_search_sites().into_iter().find(|site| site.id == id))
+        }
+        Request::SiteSearchMatch {
+            typed,
+            value,
+            engines,
+        } => json!(zen_core::urlbar::match_site_search(
+            &typed,
+            &value,
+            &site_search_sites(),
+            &engines
+        )),
+        Request::SiteSearchUrl { search_url, query } => {
+            json!(zen_core::urlbar::site_search_url(&search_url, &query)?)
+        }
+        Request::KbsNormalizeModifiers { names, platform } => {
+            json!(zen_core::kbs::normalize_modifiers(&names, &platform))
+        }
+        Request::KbsBindingFrom {
+            names,
+            key,
+            keycode,
+            platform,
+        } => json!(zen_core::kbs::binding_from(
+            &names,
+            key.as_deref(),
+            keycode.as_deref(),
+            &platform
+        )),
+        Request::KbsSameBinding { a, b, platform } => {
+            json!(zen_core::kbs::same_binding(&a, &b, &platform))
+        }
+        Request::KbsDefaultConflict { id } => json!(zen_core::kbs::default_conflict(&id)),
+        Request::KbsDefaultConflicts => json!(zen_core::kbs::default_conflicts()),
     })
 }
 

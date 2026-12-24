@@ -1,4 +1,4 @@
-// Zen source revision: 601f117baf30e2276d2ac7e82efdf6caf51fed7f
+// Zen source revision: 77ebce8eda35a5ee6ce422364bdb8511f6cca5fe
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +114,7 @@ pub static PREFS: &[PrefDef] = &[
     PrefDef { name: "browser.tabs.groups.hoverPreview.enabled", value: "false", source: "prefs/firefox/browser.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: true, sticky: false },
     PrefDef { name: "browser.tabs.hoverPreview.enabled", value: "false", source: "prefs/firefox/browser.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "browser.tabs.notes.enabled", value: "false", source: "prefs/firefox/browser.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
+    PrefDef { name: "browser.tabs.selectMRUOnClose", value: "true", source: "prefs/firefox/browser.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "browser.tabs.splitView.enabled", value: "false", source: "prefs/firefox/browser.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: true, sticky: false },
     PrefDef { name: "browser.tabs.unloadTabInContextMenu", value: "true", source: "prefs/firefox/browser.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "browser.taskbarTabs.enabled", value: "false", source: "prefs/privatefox/disablemozilla.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
@@ -311,7 +312,6 @@ pub static PREFS: &[PrefDef] = &[
     PrefDef { name: "zen.tabs.folder-dragover-threshold-percent", value: "20", source: "prefs/zen/zen.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "zen.tabs.open-pinned-in-new-tab", value: "true", source: "prefs/zen/zen.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "zen.tabs.rename-tabs", value: "true", source: "prefs/zen/zen.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
-    PrefDef { name: "zen.tabs.select-recently-used-on-close", value: "true", source: "prefs/zen/zen.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "zen.tabs.show-newtab-vertical", value: "true", source: "prefs/zen/zen.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "zen.tabs.vertical", value: "true", source: "prefs/zen/zen.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
     PrefDef { name: "zen.tabs.vertical.right-side", value: "false", source: "prefs/zen/zen.yaml", kind: None, condition: None, hidden: false, cpptype: None, mirror: None, locked: false, sticky: false },
@@ -414,6 +414,30 @@ pub static PREFS: &[PrefDef] = &[
 pub fn pref(name: &str) -> Option<&'static PrefDef> {
     PREFS.iter().find(|entry| entry.name == name)
 }
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiteSearchDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub domains: &'static [&'static str],
+    pub keywords: &'static [&'static str],
+    pub search_url: &'static str,
+    pub color: &'static str,
+}
+
+#[allow(dead_code)]
+pub static SITE_SEARCH_SITES: &[SiteSearchDef] = &[
+    SiteSearchDef { id: "youtube", name: "YouTube", domains: &["youtube.com"], keywords: &["yt", "youtube"], search_url: "https://www.youtube.com/results?search_query={searchTerms}", color: "#ff0033" },
+    SiteSearchDef { id: "twitter", name: "Twitter", domains: &["x.com", "twitter.com"], keywords: &["tw", "twitter"], search_url: "https://x.com/search?q={searchTerms}", color: "#1d9bf0" },
+    SiteSearchDef { id: "github", name: "GitHub", domains: &["github.com"], keywords: &["gh", "github"], search_url: "https://github.com/search?q={searchTerms}", color: "#8250df" },
+    SiteSearchDef { id: "reddit", name: "Reddit", domains: &["reddit.com"], keywords: &["rd", "reddit"], search_url: "https://www.reddit.com/search/?q={searchTerms}", color: "#ff4500" },
+    SiteSearchDef { id: "wikipedia", name: "Wikipedia", domains: &["wikipedia.org", "en.wikipedia.org"], keywords: &["wiki", "wikipedia"], search_url: "https://en.wikipedia.org/w/index.php?search={searchTerms}", color: "#72777d" },
+    SiteSearchDef { id: "amazon", name: "Amazon", domains: &["amazon.com"], keywords: &["amz", "amazon"], search_url: "https://www.amazon.com/s?k={searchTerms}", color: "#ff9900" },
+    SiteSearchDef { id: "stackoverflow", name: "Stack Overflow", domains: &["stackoverflow.com"], keywords: &["so", "stackoverflow"], search_url: "https://stackoverflow.com/search?q={searchTerms}", color: "#f48024" },
+    SiteSearchDef { id: "twitch", name: "Twitch", domains: &["twitch.tv"], keywords: &["ttv", "twitch"], search_url: "https://www.twitch.tv/search?term={searchTerms}", color: "#9146ff" },
+    SiteSearchDef { id: "spotify", name: "Spotify", domains: &["open.spotify.com", "spotify.com"], keywords: &["sp", "spotify"], search_url: "https://open.spotify.com/search/{searchTerms}", color: "#1db954" },
+];
 
 
 #[allow(dead_code)]
