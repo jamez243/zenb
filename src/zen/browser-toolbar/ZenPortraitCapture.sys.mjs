@@ -2,55 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-const IMAGE_SIGNATURES = [
-  [[0x89, 0x50, 0x4e, 0x47], "image/png"],
-  [[0x47, 0x49, 0x46], "image/gif"],
-  [[0x42, 0x4d], "image/bmp"],
-  [[0x52, 0x49, 0x46, 0x46], "image/webp"],
-];
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
-const HORIZONTAL_PADDING_RATIO = 0.1;
-const VERTICAL_PADDING_RATIO = 0.12;
-const GRADIENT_CORNERS = {
-  topLeft: [80, 0.14, -30],
-  topRight: [86, 0.12, 45],
-  bottomLeft: [88, 0.1, -5],
-  bottomRight: [91, 0.08, 20],
-};
 const THUMBNAIL_SIZE = 64;
 const TRANSITION_MS = 250;
 const EXPORT_BLUR_SHRINK = 8;
 const HUE_TRANSITION_MS = 150;
 
-function hueColor(hue, lightness = 82, chroma = 0.13, alpha = 1) {
-  return `oklch(${lightness}% ${chroma} ${hue} / ${alpha})`;
-}
-
-function cornerColor(hue, corner) {
-  const [lightness, chroma, shift] = GRADIENT_CORNERS[corner];
-  return hueColor(hue + shift, lightness, chroma);
-}
-
 function rowGradient(context, hue, row, width) {
+  const colors = zenRust("portraitGradientColors", { hue });
   const gradient = context.createLinearGradient(0, 0, width, 0);
-  gradient.addColorStop(0, cornerColor(hue, `${row}Left`));
-  gradient.addColorStop(1, cornerColor(hue, `${row}Right`));
+  gradient.addColorStop(0, colors[`${row}Left`]);
+  gradient.addColorStop(1, colors[`${row}Right`]);
   return gradient;
-}
-
-function ease(progress) {
-  return progress < 0.5
-    ? 2 * progress * progress
-    : 1 - (2 - 2 * progress) ** 2 / 2;
-}
-
-function easeOut(progress) {
-  return 1 - (1 - progress) ** 2;
-}
-
-function lerpHue(from, to, progress) {
-  const delta = ((to - from + 540) % 360) - 180;
-  return from + delta * progress;
 }
 
 /**
@@ -144,7 +108,7 @@ export class ZenPortraitCapture {
         this.#hue = Number(event.target.value);
         this.#updateThumb();
         if (this.#mode === "hue") {
-          this.#animatePreview(HUE_TRANSITION_MS, easeOut);
+          this.#animatePreview(HUE_TRANSITION_MS, true);
         } else {
           this.#setMode("hue");
         }
@@ -175,7 +139,7 @@ export class ZenPortraitCapture {
     this.#animatePreview();
   }
 
-  #animatePreview(duration = TRANSITION_MS, easing = ease) {
+  #animatePreview(duration = TRANSITION_MS, easeOut = false) {
     const transition = {
       from: this.#shown ?? { mode: this.#mode, hue: this.#hue },
       start: this.#window.performance.now(),
@@ -189,7 +153,10 @@ export class ZenPortraitCapture {
         1,
         (this.#window.performance.now() - transition.start) / duration
       );
-      this.#paintPreview(transition.from, easing(progress));
+      this.#paintPreview(
+        transition.from,
+        zenRust("portraitEase", { progress, easeOut })
+      );
       if (progress < 1) {
         this.#window.requestAnimationFrame(tick);
       } else {
@@ -229,10 +196,9 @@ export class ZenPortraitCapture {
       const path = Services.zen.getDesktopBackgroundPath();
       if (path) {
         const bytes = await IOUtils.read(path);
-        const type =
-          IMAGE_SIGNATURES.find(([signature]) =>
-            signature.every((byte, index) => bytes[index] === byte)
-          )?.[1] ?? "image/jpeg";
+        const type = zenRust("portraitDetectMime", {
+          header: Array.from(bytes.subarray(0, 4)),
+        });
         this.#desktop = await this.#window.createImageBitmap(
           new this.#window.Blob([bytes], { type })
         );
@@ -254,17 +220,13 @@ export class ZenPortraitCapture {
     const canvas = this.#window.document.createElement("canvas");
     canvas.width = canvas.height = THUMBNAIL_SIZE;
     const context = canvas.getContext("2d");
-    const cover = Math.max(
-      THUMBNAIL_SIZE / image.width,
-      THUMBNAIL_SIZE / image.height
-    );
-    context.drawImage(
-      image,
-      (THUMBNAIL_SIZE - image.width * cover) / 2,
-      (THUMBNAIL_SIZE - image.height * cover) / 2,
-      image.width * cover,
-      image.height * cover
-    );
+    const rect = zenRust("portraitCoverRect", {
+      targetWidth: THUMBNAIL_SIZE,
+      targetHeight: THUMBNAIL_SIZE,
+      imageWidth: image.width,
+      imageHeight: image.height,
+    });
+    context.drawImage(image, rect.x, rect.y, rect.width, rect.height);
     return canvas.toDataURL("image/jpeg", 0.8);
   }
 
@@ -274,22 +236,15 @@ export class ZenPortraitCapture {
   #layout() {
     const snapshot = this.#snapshot;
     const { screen, devicePixelRatio } = this.#window;
-    const width = this.#desktop?.width ?? screen.width * devicePixelRatio;
-    const height = this.#desktop?.height ?? screen.height * devicePixelRatio;
-    const fit = Math.min(
-      (width * (1 - 2 * HORIZONTAL_PADDING_RATIO)) / snapshot.width,
-      (height * (1 - 2 * VERTICAL_PADDING_RATIO)) / snapshot.height
-    );
-    const cardWidth = Math.round(snapshot.width * fit);
-    const cardHeight = Math.round(snapshot.height * fit);
-    return {
-      width,
-      height,
-      cardX: Math.round((width - cardWidth) / 2),
-      cardY: Math.round((height - cardHeight) / 2),
-      cardWidth,
-      cardHeight,
-    };
+    return zenRust("portraitLayout", {
+      desktopWidth: this.#desktop?.width ?? null,
+      desktopHeight: this.#desktop?.height ?? null,
+      screenWidth: screen.width,
+      screenHeight: screen.height,
+      dpr: devicePixelRatio,
+      snapshotWidth: snapshot.width,
+      snapshotHeight: snapshot.height,
+    });
   }
 
   #paintPreview(from = null, progress = 1) {
@@ -342,16 +297,13 @@ export class ZenPortraitCapture {
   }
 
   #drawCover(context, image, width, height) {
-    const cover = Math.max(width / image.width, height / image.height);
-    const drawnWidth = image.width * cover;
-    const drawnHeight = image.height * cover;
-    context.drawImage(
-      image,
-      (width - drawnWidth) / 2,
-      (height - drawnHeight) / 2,
-      drawnWidth,
-      drawnHeight
-    );
+    const rect = zenRust("portraitCoverRect", {
+      targetWidth: width,
+      targetHeight: height,
+      imageWidth: image.width,
+      imageHeight: image.height,
+    });
+    context.drawImage(image, rect.x, rect.y, rect.width, rect.height);
   }
 
   #paint(context, scale, from = null, progress = 1, preview = false) {
@@ -376,7 +328,11 @@ export class ZenPortraitCapture {
       if (blend && from.mode === "hue" && target.mode === "hue") {
         this.#shown = {
           mode: "hue",
-          hue: lerpHue(from.hue, target.hue, progress),
+          hue: zenRust("portraitLerpHue", {
+            from: from.hue,
+            to: target.hue,
+            progress,
+          }),
         };
         paint(this.#shown);
         return;

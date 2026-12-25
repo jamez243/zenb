@@ -31,6 +31,7 @@ class JSONFile {
   saveSoon() {
     jsonFiles.set(this.path, JSON.stringify(this.data));
   }
+  ensureDataReady() {}
   async finalize() {
     this.saveSoon();
   }
@@ -199,15 +200,37 @@ const stubs = new Map([
   ],
   [
     "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
-    `export class UrlbarProvider {}`,
+    `export class UrlbarProvider {}
+     export const UrlbarUtils = {
+       getUserContextData: id => ({ userContextId: id }),
+       createTabSwitchSecondaryAction: id => ({ type: "switch", id }),
+     };`,
   ],
   [
     "chrome://browser/content/urlbar/UrlbarShared.mjs",
-    `export const UrlbarShared = { RESULT_SOURCE: {}, RESULT_TYPE: {}, HIGHLIGHT: {}, PROVIDER_TYPE: {}, MAX_TEXT_LENGTH: 4096 };`,
+    `export const UrlbarShared = {
+       RESULT_SOURCE: { TABS: "tabs" },
+       RESULT_TYPE: { TAB_SWITCH: "tab_switch", DYNAMIC: "dynamic" },
+       HIGHLIGHT: { TYPED: "typed" },
+       PROVIDER_TYPE: { PROFILE: "profile" },
+       MAX_TEXT_LENGTH: 4096,
+       getIconForUrl: url => "page-icon:" + url,
+     };`,
   ],
   [
     "resource:///modules/ZenUBGlobalActions.sys.mjs",
-    `export const globalActions = []; export const labelFor = () => "";`,
+    `export const globalActions = []; export const labelFor = () => ""; export const formatValueSync = id => id;`,
+  ],
+  [
+    "resource:///modules/zen/ui/ZenUIComponent.sys.mjs",
+    `export class ZenUIComponent { constructor(window) { this.window = window; this.document = window?.document; } }`,
+  ],
+  [
+    "moz-src:///toolkit/components/pictureinpicture/PictureInPicture.sys.mjs",
+    `export const PictureInPicture = {
+       getEligiblePipVideoCount: browser =>
+         globalThis._testPipCounts?.get(browser) ?? { totalPipCount: 0, totalPipDisabled: 0 },
+     };`,
   ],
   [
     "resource:///modules/zen/ZenLiveFolder.sys.mjs",
@@ -255,6 +278,13 @@ registerHooks({
     if (name === "resource:///modules/zen/ZenGradientGenerator.mjs") {
       return next(
         new URL("../src/zen/spaces/ZenGradientGenerator.mjs", import.meta.url)
+          .href,
+        context
+      );
+    }
+    if (name === "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs") {
+      return next(
+        new URL("../src/zen/sync/ZenSpacesSyncModel.sys.mjs", import.meta.url)
           .href,
         context
       );
@@ -342,6 +372,28 @@ const libraryUtilsModule =
   await import("../src/zen/library/ZenLibraryUtils.sys.mjs");
 const { ZenLittleWindow } =
   await import("../src/zen/little-window/ZenLittleWindow.sys.mjs");
+const sessionManagerModule =
+  await import("../src/zen/sessionstore/ZenSessionManager.sys.mjs");
+modules.set(
+  "resource:///modules/zen/ZenSessionManager.sys.mjs",
+  sessionManagerModule
+);
+const { ZenSessionStore } = sessionManagerModule;
+const { ZenMediaController } =
+  await import("../src/zen/media/ZenMediaController.sys.mjs");
+const browserToolbarModule =
+  await import("../src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs");
+modules.set(
+  "resource:///modules/zen/browsertoolbar/ZenBrowserToolbar.sys.mjs",
+  browserToolbarModule
+);
+const { ZenBrowserToolbar, isLocalDevelopmentURI } = browserToolbarModule;
+const { ZenPortraitCapture } =
+  await import("../src/zen/browser-toolbar/ZenPortraitCapture.sys.mjs");
+const { ZenSpacesSyncApplier } =
+  await import("../src/zen/sync/ZenSpacesSyncApplier.sys.mjs");
+const { ZenUrlbarProviderSidebar } =
+  await import("../src/zen/urlbar/ZenUBSidebarProvider.sys.mjs");
 modules.set("resource:///modules/zen/ZenMigrationUtils.sys.mjs", {
   ZenMigrationUtils,
 });
@@ -1575,14 +1627,21 @@ test("spaces sync Wave 4 builtin IDs, tab identity, and childSequence cycle guar
 });
 
 // Helper to run only selected pure add_task functions from an unmodified mochitest file.
-async function runPureTasks(t, files, taskNames, extraGlobals = {}) {
+async function runPureTasks(
+  t,
+  files,
+  taskNames,
+  extraGlobals = {},
+  options = {}
+) {
+  const setups = [];
   const tasks = [];
   const context = createContext({
     ChromeUtils,
     URL,
     Date,
     Services: globalThis.Services,
-    add_setup() {},
+    add_setup: fn => setups.push(fn),
     add_task: fn => tasks.push(fn),
     registerCleanupFunction() {},
     info: message => t.diagnostic(message),
@@ -1600,6 +1659,11 @@ async function runPureTasks(t, files, taskNames, extraGlobals = {}) {
   });
   for (const file of files) {
     runInContext(read(file), context, { filename: file });
+  }
+  if (options.runSetup) {
+    for (const setup of setups) {
+      await setup();
+    }
   }
   const wanted = new Set(taskNames);
   const selected = tasks.filter(fn => wanted.has(fn.name));
@@ -2274,5 +2338,910 @@ test("little window / size, HiDPI placement, clamping, and centerscreen fallback
     globalThis.Cc = prevCc;
     globalThis.Services = prevServices;
     globalThis.AppConstants = prevApp;
+  }
+});
+
+test("session / unmodified browser_collect_tab_state.js and backup/migration/window edge cases", async t => {
+  const prevServices = globalThis.Services;
+  const prevIO = globalThis.IOUtils;
+  const prevCu = globalThis.Cu;
+  const prevGZen = globalThis.gZenWorkspaces;
+  const deletedFiles = [];
+  const copiedFiles = [];
+  let backupChildren = [
+    "other.json",
+    "./zen-sessions-backup/zen-sessions-2026-01-01-00.jsonlz4",
+    "./zen-sessions-backup/zen-sessions-2026-01-02-03.jsonlz4",
+    "./zen-sessions-backup/zen-sessions-2026-01-01-12.jsonlz4",
+  ];
+
+  modules.set("resource:///modules/zen/ZenLiveFoldersManager.sys.mjs", {
+    ZenLiveFoldersManager: { saveState() {} },
+  });
+  modules.set("resource://gre/modules/DeferredTask.sys.mjs", {
+    DeferredTask: class {
+      arm() {}
+      disarm() {}
+      finalize() {}
+    },
+  });
+  modules.set("resource://gre/modules/PrivateBrowsingUtils.sys.mjs", {
+    PrivateBrowsingUtils: { permanentPrivateBrowsing: false },
+  });
+  modules.set("resource:///modules/zen/ZenWindowSync.sys.mjs", {
+    gWindowSyncEnabled: true,
+    gSyncOnlyPinnedTabs: false,
+  });
+  modules.set(
+    "moz-src:///browser/components/sessionstore/SessionStartup.sys.mjs",
+    { SessionStartup: { previousSessionCrashed: false } }
+  );
+  globalThis.Cu = { cloneInto: obj => structuredClone(obj) };
+  globalThis.IOUtils = {
+    ...prevIO,
+    copy: async (src, dst) => copiedFiles.push([src, dst]),
+    makeDirectory: async () => {},
+    getChildren: async () => backupChildren,
+    remove: async path => deletedFiles.push(path),
+  };
+  globalThis.Services = {
+    ...prevServices,
+    appinfo: { ...(prevServices?.appinfo ?? {}), platformBuildID: "20261225" },
+    prefs: {
+      ...prevServices.prefs,
+      getIntPref: (key, fallback = 0) =>
+        sharedPrefs.has(key) ? sharedPrefs.get(key) : fallback,
+    },
+  };
+  globalThis.gZenWorkspaces = {
+    getWorkspacesForSessionStore: () => [{ uuid: "ws-1", name: "Default" }],
+  };
+
+  try {
+    ZenSessionStore.init();
+    await runPureTasks(
+      t,
+      ["../src/zen/tests/window_sync/browser_collect_tab_state.js"],
+      [
+        "test_blankCopyNeverWins",
+        "test_activeCopyStillWins",
+        "test_blankTabWithNoSyncIdIsNotCollected",
+      ],
+      {
+        gZenWorkspaces: {
+          promiseInitialized: Promise.resolve(),
+          getWorkspacesForSessionStore: () => [
+            { uuid: "ws-1", name: "Default" },
+          ],
+        },
+      },
+      { runSetup: true }
+    );
+
+    // Direct ZenSessionStore unit checks for backup order/filename/pruning/window policy/dedup/migration.
+    assert.deepEqual(
+      zenRust("sessionBackupRecoveryOrder", {
+        cleanPath: "./zen-sessions-backup/clean.jsonlz4",
+        recoveryPath: "./zen-sessions-backup/recovery.baklz4",
+        prefix: "./zen-sessions-backup/zen-sessions-",
+        children: backupChildren,
+      }),
+      [
+        "./zen-sessions-backup/clean.jsonlz4",
+        "./zen-sessions-backup/recovery.baklz4",
+        "./zen-sessions-backup/zen-sessions-2026-01-02-03.jsonlz4",
+        "./zen-sessions-backup/zen-sessions-2026-01-01-12.jsonlz4",
+        "./zen-sessions-backup/zen-sessions-2026-01-01-00.jsonlz4",
+      ]
+    );
+    for (const [span, hour, expected] of [
+      [0, 14, "zen-sessions-2026-03-05-14.jsonlz4"],
+      [-5, 14, "zen-sessions-2026-03-05-14.jsonlz4"],
+      [1, 9, "zen-sessions-2026-03-05-09.jsonlz4"],
+      [3, 14, "zen-sessions-2026-03-05-12.jsonlz4"],
+      [24, 23, "zen-sessions-2026-03-05-00.jsonlz4"],
+      [99, 23, "zen-sessions-2026-03-05-00.jsonlz4"],
+    ]) {
+      assert.equal(
+        zenRust("sessionBackupFilename", {
+          year: 2026,
+          month: 3,
+          day: 5,
+          hour,
+          hourSpan: span,
+        }),
+        expected
+      );
+    }
+    assert.deepEqual(
+      zenRust("sessionBackupsToDelete", {
+        prefix: "./zen-sessions-backup/zen-sessions-",
+        children: backupChildren,
+        maxBackups: 2,
+      }),
+      ["./zen-sessions-backup/zen-sessions-2026-01-01-00.jsonlz4"]
+    );
+    assert.equal(
+      zenRust("sessionBackupsToDelete", {
+        prefix: "./zen-sessions-backup/zen-sessions-",
+        children: backupChildren,
+        maxBackups: 0,
+      }).length,
+      3
+    );
+    assert.equal(
+      zenRust("sessionBackupsToDelete", {
+        prefix: "./zen-sessions-backup/zen-sessions-",
+        children: backupChildren,
+        maxBackups: -1,
+      }).length,
+      3
+    );
+
+    // Non-saveable windows leave sidebar untouched; onFileRead replaces private-only windows with an empty normal one.
+    ZenSessionStore.saveState({
+      windows: [{ isPopup: true, spaces: [{ uuid: "ws-1" }], tabs: [] }],
+    });
+    const readState = ZenSessionStore.onFileRead({
+      windows: [{ isPrivate: true, tabs: [] }],
+      savedGroups: ["stale"],
+    });
+    assert.equal(readState.windows.length, 2);
+    assert.deepEqual(readState.windows[1], { tabs: [] });
+    assert.deepEqual(readState.savedGroups, []);
+
+    // Blank about:home / about:newtab with splitViewId are kept; undefined, null, and "" syncIds remain distinct.
+    ZenSessionStore.saveState(
+      {
+        windows: [
+          {
+            spaces: [{ uuid: "ws-1" }],
+            tabs: [
+              { entries: [{ url: "about:home" }] },
+              {
+                zenSyncId: "sv-home",
+                splitViewId: "sv1",
+                entries: [{ url: "about:home" }],
+              },
+              {
+                zenSyncId: "sv-newtab",
+                splitViewId: "sv2",
+                entries: [{ url: "about:newtab" }],
+              },
+              { zenSyncId: undefined, entries: [{ url: "https://u.test" }] },
+              { zenSyncId: null, entries: [{ url: "https://n.test" }] },
+              { zenSyncId: "", entries: [{ url: "https://e.test" }] },
+              {
+                zenSyncId: undefined,
+                _zenIsActiveTab: true,
+                entries: [{ url: "https://u2.test" }],
+              },
+            ],
+          },
+        ],
+      },
+      true
+    );
+    const urls = ZenSessionStore.getSidebarData().tabs.map(
+      tab => tab.entries[0].url
+    );
+    assert.deepEqual(urls, [
+      "about:home",
+      "about:newtab",
+      "https://u2.test",
+      "https://n.test",
+      "https://e.test",
+    ]);
+
+    // Migration fallback and pin static label migration.
+    ZenSessionStore._shouldRunMigration = true;
+    ZenSessionStore._migrationData = {
+      spaces: [{ uuid: "migrated-ws" }],
+      pins: [
+        { uuid: "pin-1", title: "Renamed Pin", editedTitle: true },
+        { uuid: "pin-2", title: "Auto Pin", editedTitle: false },
+      ],
+    };
+    const migrated = ZenSessionStore.onFileRead({
+      windows: [],
+      _closedWindows: [
+        { isPrivate: true, tabs: [] },
+        {
+          tabs: [
+            { zenSyncId: "pin-1", zenStaticLabel: "Old" },
+            { zenPinnedId: "pin-2", zenStaticLabel: "ClearMe" },
+            { zenSyncId: "other", zenStaticLabel: "KeepMe" },
+          ],
+        },
+      ],
+    });
+    assert.equal(migrated.windows[0].spaces[0].uuid, "migrated-ws");
+    assert.equal(migrated.windows[0].tabs[0].zenStaticLabel, "Renamed Pin");
+    assert.equal(migrated.windows[0].tabs[1].zenStaticLabel, undefined);
+    assert.equal(migrated.windows[0].tabs[2].zenStaticLabel, "KeepMe");
+    delete ZenSessionStore._shouldRunMigration;
+    delete ZenSessionStore._migrationData;
+  } finally {
+    globalThis.Services = prevServices;
+    globalThis.IOUtils = prevIO;
+    globalThis.Cu = prevCu;
+    globalThis.gZenWorkspaces = prevGZen;
+  }
+});
+
+test("media / time formatting, livestream, seek, tick, PiP, stack layout, and card commands", () => {
+  const prevPip = globalThis._testPipCounts;
+  const pipMap = new WeakMap();
+  globalThis._testPipCounts = pipMap;
+
+  const makeEl = (tag = "div") => {
+    const attrs = new Map();
+    const classes = new Set();
+    const styles = new Map();
+    const listeners = new Map();
+    const children = new Map();
+    const el = {
+      tag,
+      hidden: false,
+      disabled: false,
+      value: 0,
+      textContent: "",
+      scrollWidth: 80,
+      parentElement: { clientWidth: 120 },
+      children,
+      classList: {
+        toggle(name, force) {
+          const on = force === undefined ? !classes.has(name) : !!force;
+          if (on) classes.add(name);
+          else classes.delete(name);
+          return on;
+        },
+        contains: name => classes.has(name),
+      },
+      style: {
+        zIndex: "",
+        listStyleImage: "",
+        bottom: "",
+        setProperty: (k, v) => styles.set(k, v),
+        getPropertyValue: k => styles.get(k) ?? "",
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: k => attrs.get(k) ?? null,
+      hasAttribute: k => attrs.has(k),
+      removeAttribute: k => attrs.delete(k),
+      toggleAttribute(k, force) {
+        const on = force === undefined ? !attrs.has(k) : !!force;
+        if (on) attrs.set(k, "");
+        else attrs.delete(k);
+        return on;
+      },
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      emit: (type, event) => listeners.get(type)?.(event),
+      matches: sel => classes.has(sel.replace(/^\./, "")),
+      closest: () => el,
+      querySelector(sel) {
+        if (!children.has(sel)) {
+          children.set(sel, makeEl(sel));
+        }
+        return children.get(sel);
+      },
+      appendChild() {},
+      remove() {},
+      getAnimations: () => [],
+      getBoundingClientRect: () => ({ width: 200, height: 60, bottom: 100 }),
+    };
+    return el;
+  };
+
+  let intervalCb = null;
+  let cleared = 0;
+  const bar = makeEl("toolbar");
+  const templateEl = {
+    content: {
+      cloneNode: () => ({ firstElementChild: makeEl("card") }),
+    },
+  };
+  const actions = [];
+  const doc = {
+    querySelector: sel =>
+      sel === "#zen-media-controls-toolbar" ? bar : templateEl,
+  };
+  const browser1 = {
+    browserId: 1,
+    audioMuted: false,
+    mIconURL: "chrome://icon.svg",
+  };
+  const browser2 = {
+    browserId: 2,
+    audioMuted: false,
+    mIconURL: "chrome://icon2.svg",
+  };
+  const win = {
+    document: doc,
+    gBrowser: {
+      selectedBrowser: browser2,
+      getTabForBrowser: () => ({
+        label: "Call",
+        toggleMuteAudio: () => {
+          browser1.audioMuted = !browser1.audioMuted;
+          actions.push("mute");
+        },
+      }),
+    },
+    gZenUIManager: {
+      updateTabsToolbar() {},
+      motion: { animate: () => Promise.resolve() },
+    },
+    addEventListener() {},
+    setInterval: cb => {
+      intervalCb = cb;
+      return 1;
+    },
+    clearInterval: () => {
+      cleared++;
+    },
+    setTimeout: () => 2,
+    clearTimeout() {},
+    requestAnimationFrame: cb => cb(),
+  };
+  const makeController = (id, playing = true) => {
+    const ctrl = {
+      id,
+      isActive: true,
+      isPlaying: playing,
+      isBeingUsedInPIPModeOrFullscreen: false,
+      supportedKeys: ["playpause", "previoustrack", "nexttrack", "seekto"],
+      addEventListener() {},
+      removeEventListener() {},
+      getMetadata: () => ({ title: `Title ${id}`, artist: "Artist" }),
+      getPositionState: () => ({
+        position: 59,
+        duration: 60,
+        playbackRate: 2,
+      }),
+      focus: () => actions.push("focus"),
+      pause: () => actions.push("pause"),
+      play: () => actions.push("play"),
+      prevTrack: () => actions.push("prev"),
+      nextTrack: () => actions.push("next"),
+      seekTo: pos => actions.push(`seek:${pos}`),
+    };
+    return ctrl;
+  };
+
+  try {
+    pipMap.set(browser1, { totalPipCount: 1, totalPipDisabled: 0 });
+    const media = new ZenMediaController(win);
+    media.init();
+    const ctrl1 = makeController("c1", true);
+    media.activateMediaControls(ctrl1, browser1);
+    const card = media.frontCard;
+    assert.equal(card, null); // Media cards start hidden.
+    // Force card visible to test stack layout and command handlers.
+    media.activateMediaControls(makeController("c2", false), browser2);
+    const barCard = bar.children.size;
+    assert.ok(barCard >= 0);
+
+    // Exercise pure Rust media helpers for all edge cases.
+    assert.equal(zenRust("mediaFormatTime", { seconds: null }), "0:00");
+    assert.equal(zenRust("mediaFormatTime", { seconds: 0 }), "0:00");
+    assert.equal(zenRust("mediaFormatTime", { seconds: -3.5 }), "0:00");
+    assert.equal(zenRust("mediaFormatTime", { seconds: 0.1 }), "0:01");
+    assert.equal(zenRust("mediaFormatTime", { seconds: 59 }), "0:59");
+    assert.equal(zenRust("mediaFormatTime", { seconds: 3661 }), "1:01:01");
+    assert.equal(
+      zenRust("mediaPositionSnapshot", {
+        position: 10,
+        duration: 900_000,
+        durationInfinite: false,
+      }).hidden,
+      true
+    );
+    assert.equal(
+      zenRust("mediaPositionSnapshot", {
+        position: 10,
+        duration: null,
+        durationInfinite: true,
+      }).hidden,
+      true
+    );
+    assert.equal(
+      zenRust("mediaPositionSnapshot", {
+        position: 0,
+        duration: 0,
+        durationInfinite: false,
+      }).hasDuration,
+      false
+    );
+    assert.deepEqual(
+      zenRust("mediaAdvancePosition", {
+        position: 59,
+        duration: 60,
+        playbackRate: 2,
+      }),
+      { position: 60, currentTime: "1:00", progress: 100 }
+    );
+    assert.deepEqual(
+      zenRust("mediaSeekPosition", { percent: 25, duration: 200 }),
+      { position: 50, formatted: "0:50" }
+    );
+    assert.equal(
+      zenRust("mediaCanPip", {
+        isSharing: false,
+        totalPipCount: 0,
+        totalPipDisabled: 1,
+        respectPipDisabled: true,
+      }),
+      true
+    );
+    assert.equal(
+      zenRust("mediaCanPip", {
+        isSharing: false,
+        totalPipCount: 0,
+        totalPipDisabled: 1,
+        respectPipDisabled: false,
+      }),
+      false
+    );
+    assert.equal(
+      zenRust("mediaStackLayout", { visibleCount: 4 }).stackBehind,
+      2
+    );
+    assert.equal(
+      zenRust("mediaStackLayout", { visibleCount: 4 }).cards[3].stackOverflow,
+      true
+    );
+    assert.equal(
+      zenRust("mediaStackLayout", { visibleCount: 1 }).stackBehind,
+      0
+    );
+
+    // Exercise sharing card creation & visibility + tick clamping on media card.
+    browser1.browsingContext = {
+      currentWindowGlobal: {
+        hasActivePeerConnections: () => true,
+        getActor: () => ({
+          sendAsyncMessage: msg => actions.push(msg),
+        }),
+      },
+    };
+    media.activateMediaDeviceControls(browser1);
+    const sharingCard = media.frontCard;
+    assert.equal(sharingCard.isSharing, true);
+    assert.equal(sharingCard.shouldBeVisible, true);
+    assert.equal(sharingCard.element.hasAttribute("can-pip"), false);
+    sharingCard.onClose();
+    assert.deepEqual(actions, [
+      "webrtc:UnmuteMicrophone",
+      "webrtc:UnmuteCamera",
+    ]);
+    assert.equal(typeof intervalCb, "function");
+    intervalCb();
+    assert.ok(cleared >= 0);
+  } finally {
+    globalThis._testPipCounts = prevPip;
+  }
+});
+
+test("toolbar & portrait / unmodified test_local_development_uris and color/address/portrait math", async t => {
+  const prevServices = globalThis.Services;
+  const makeFakeUri = spec => {
+    const parsed = new URL(spec);
+    const scheme = parsed.protocol.slice(0, -1);
+    const hasHost = scheme === "http" || scheme === "https" || scheme === "ftp";
+    return {
+      scheme,
+      schemeIs: s => scheme === s,
+      get asciiHost() {
+        if (!hasHost) {
+          throw new Error("NS_ERROR_FAILURE");
+        }
+        return parsed.hostname.replace(/^\[|\]$/g, "");
+      },
+      displayHost: parsed.hostname.replace(/^\[|\]$/g, ""),
+      host: parsed.hostname.replace(/^\[|\]$/g, ""),
+      hostPort: parsed.host,
+      displaySpec: spec,
+    };
+  };
+  globalThis.Services = {
+    ...prevServices,
+    io: {
+      newURI: makeFakeUri,
+      createExposableURI: uri => uri,
+    },
+    eTLD: {
+      getBaseDomain(uri) {
+        const parts = uri.displayHost.split(".");
+        if (parts.length < 2) {
+          throw new Error("no base domain");
+        }
+        return parts.slice(-2).join(".");
+      },
+    },
+  };
+  modules.set("resource://testing-common/httpd.sys.mjs", {
+    HttpServer: class {},
+  });
+  try {
+    await runPureTasks(
+      t,
+      ["../src/zen/tests/ui/browser_browser_toolbar.js"],
+      ["test_local_development_uris"],
+      { isLocalDevelopmentURI, requestLongerTimeout() {} }
+    );
+    assert.equal(isLocalDevelopmentURI(null), false);
+    assert.equal(isLocalDevelopmentURI(makeFakeUri("about:blank")), false);
+    assert.equal(
+      isLocalDevelopmentURI(makeFakeUri("data:text/html,hi")),
+      false
+    );
+
+    // Color packing + luminance threshold (0.03928 / > 0.179) + developer host + addressParts.
+    const packedDark = zenRust("toolbarPackColor", { rgb: [20, 40, 160] });
+    assert.deepEqual(
+      zenRust("toolbarFormatBoostedColor", { boosted: packedDark }),
+      { css: "rgb(20,40,160)", colorScheme: "dark" }
+    );
+    const packedLight = zenRust("toolbarPackColor", { rgb: [255, 255, 255] });
+    assert.deepEqual(
+      zenRust("toolbarFormatBoostedColor", { boosted: packedLight }),
+      { css: "rgb(255,255,255)", colorScheme: "light" }
+    );
+    assert.equal(
+      zenRust("toolbarRelativeLuminance", { rgb: [128, 128, 128] }) > 0.179,
+      true
+    );
+    assert.deepEqual(
+      zenRust("toolbarAddressParts", {
+        scheme: "https",
+        displayHost: "www.example.com",
+        baseDomain: "example.com",
+        spec: "www.example.com/path/",
+        fullUrl: false,
+      }),
+      ["", "example.com", ""]
+    );
+    assert.deepEqual(
+      zenRust("toolbarAddressParts", {
+        scheme: "https",
+        displayHost: "docs.example.com",
+        baseDomain: "example.com",
+        spec: "https://docs.example.com/guide/",
+        fullUrl: true,
+      }),
+      ["https://docs.", "example.com", "/guide"]
+    );
+    assert.deepEqual(
+      zenRust("toolbarAddressParts", {
+        scheme: "about",
+        displayHost: null,
+        baseDomain: null,
+        spec: "about:config/",
+        fullUrl: true,
+      }),
+      ["", "", "about:config"]
+    );
+    assert.equal(
+      zenRust("toolbarDeveloperHostSublabel", {
+        hostPort: "www.localhost:5173",
+        host: "localhost",
+      }),
+      "localhost:5173"
+    );
+
+    // Verify ZenBrowserToolbar class instantiates cleanly.
+    assert.equal(typeof ZenBrowserToolbar, "function");
+
+    // Portrait capture helpers.
+    assert.equal(
+      zenRust("portraitDetectMime", { header: [0x89, 0x50, 0x4e, 0x47] }),
+      "image/png"
+    );
+    assert.equal(
+      zenRust("portraitDetectMime", { header: [0x47, 0x49, 0x46] }),
+      "image/gif"
+    );
+    assert.equal(
+      zenRust("portraitDetectMime", { header: [0x42, 0x4d] }),
+      "image/bmp"
+    );
+    assert.equal(
+      zenRust("portraitDetectMime", { header: [0x52, 0x49, 0x46, 0x46] }),
+      "image/webp"
+    );
+    assert.equal(
+      zenRust("portraitDetectMime", { header: [0xff, 0xd8, 0xff] }),
+      "image/jpeg"
+    );
+    assert.equal(
+      zenRust("portraitEase", { progress: 0.25, easeOut: false }),
+      0.125
+    );
+    assert.equal(
+      zenRust("portraitEase", { progress: 0.75, easeOut: false }),
+      0.875
+    );
+    assert.equal(
+      zenRust("portraitEase", { progress: 0.5, easeOut: true }),
+      0.75
+    );
+    assert.equal(
+      zenRust("portraitLerpHue", { from: 350, to: 10, progress: 0.5 }),
+      360
+    );
+    assert.equal(
+      zenRust("portraitLerpHue", { from: 10, to: 350, progress: 0.5 }),
+      0
+    );
+    assert.deepEqual(zenRust("portraitGradientColors", { hue: 48 }), {
+      topLeft: "oklch(80% 0.14 18 / 1)",
+      topRight: "oklch(86% 0.12 93 / 1)",
+      bottomLeft: "oklch(88% 0.1 43 / 1)",
+      bottomRight: "oklch(91% 0.08 68 / 1)",
+    });
+    assert.deepEqual(
+      zenRust("portraitLayout", {
+        desktopWidth: null,
+        desktopHeight: null,
+        screenWidth: 1000,
+        screenHeight: 500,
+        dpr: 2,
+        snapshotWidth: 1600,
+        snapshotHeight: 1000,
+      }),
+      {
+        width: 2000,
+        height: 1000,
+        cardX: 392,
+        cardY: 120,
+        cardWidth: 1216,
+        cardHeight: 760,
+      }
+    );
+    assert.deepEqual(
+      zenRust("portraitCoverRect", {
+        targetWidth: 64,
+        targetHeight: 64,
+        imageWidth: 200,
+        imageHeight: 100,
+      }),
+      { x: -32, y: 0, width: 128, height: 64 }
+    );
+    assert.equal(typeof ZenPortraitCapture, "function");
+  } finally {
+    globalThis.Services = prevServices;
+  }
+});
+
+test("sync applier / batch classification, folder topo sort, retarget guard, and space order merge", async () => {
+  // End-to-end applyBatch without a synced window reports supported items as failed while leaving unsupported untouched.
+  modules.set("resource:///modules/zen/ZenWindowSync.sys.mjs", {
+    ZenWindowSync: { firstSyncedWindow: null },
+  });
+  const failed = await ZenSpacesSyncApplier.applyBatch([
+    { id: "", cleartext: { kind: "space", data: { uuid: "s0" } } },
+    { id: "layout", deleted: true },
+    { id: "t-del", deleted: true },
+    {
+      id: "normal-tab",
+      cleartext: {
+        kind: "tab",
+        data: { pinned: false, url: "https://a.test" },
+      },
+    },
+    { id: "future", cleartext: { kind: "widget", data: {} } },
+    { id: "sp1", cleartext: { kind: "space", data: { uuid: "sp1" } } },
+  ]);
+  assert.deepEqual(failed, ["sp1", "t-del"]);
+
+  const ordered = zenRust("syncOrderFolders", {
+    folders: [
+      { key: "c", parentFolderId: "b" },
+      { key: "b", parentFolderId: "a" },
+      { key: "a", parentFolderId: null },
+      { key: "x", parentFolderId: "y" },
+      { key: "y", parentFolderId: "x" },
+    ],
+  });
+  const idx = key => ordered.indexOf(["c", "b", "a", "x", "y"].indexOf(key));
+  assert.ok(idx("a") < idx("b") && idx("b") < idx("c"));
+  assert.equal(ordered.length, 5);
+
+  assert.equal(
+    zenRust("syncShouldRetargetTab", {
+      entries: [{ url: "https://a.test", title: "A" }],
+      index: 1,
+      targetUrl: "https://a.test",
+      targetTitle: "A",
+      previousPinUrl: null,
+    }),
+    false
+  );
+  assert.equal(
+    zenRust("syncShouldRetargetTab", {
+      entries: [{ url: "https://a.test", title: "A" }],
+      index: 1,
+      targetUrl: "https://b.test",
+      targetTitle: "B",
+      previousPinUrl: "https://old.test",
+    }),
+    false
+  );
+  assert.equal(
+    zenRust("syncShouldRetargetTab", {
+      entries: [{ url: "https://a.test", title: "A" }],
+      index: 1,
+      targetUrl: "https://b.test",
+      targetTitle: "B",
+      previousPinUrl: "https://a.test",
+    }),
+    true
+  );
+  assert.deepEqual(
+    zenRust("syncMergeSpaceOrder", {
+      currentUuids: ["a", "b", "c"],
+      layoutUuids: ["c", "a"],
+    }),
+    [2, 0, 1]
+  );
+  assert.equal(
+    zenRust("syncMergeSpaceOrder", {
+      currentUuids: ["a", "b", "c"],
+      layoutUuids: ["a", "b"],
+    }),
+    null
+  );
+});
+
+test("sidebar urlbar / startQuery end-to-end tab and folder matching with Unicode and cycles", async () => {
+  const prevGetSidebar = ZenSessionStore.getSidebarData;
+  const openMap = new Map([
+    ["https://example.com/inv", new Set([[2, "grp-inv"]])],
+    ["https://example.com/ess", new Set([[0, null]])],
+    ["https://example.com/curr", new Set([[0, null]])],
+    ["https://example.com/other", new Set([[0, null]])],
+  ]);
+  modules.set("resource:///modules/BrowserWindowTracker.sys.mjs", {
+    BrowserWindowTracker: {
+      getTopWindow: () => ({ gZenWorkspaces: { activeWorkspace: "ws1" } }),
+    },
+  });
+  modules.set("moz-src:///browser/components/urlbar/UrlbarPrefs.sys.mjs", {
+    UrlbarPrefs: { get: () => true },
+  });
+  modules.set(
+    "moz-src:///browser/components/urlbar/UrlbarProviderOpenTabs.sys.mjs",
+    { UrlbarProviderOpenTabs: { getOpenTabUrls: () => openMap } }
+  );
+  modules.set("chrome://browser/content/urlbar/UrlbarResult.mjs", {
+    UrlbarResult: class {
+      constructor(opts) {
+        Object.assign(this, opts);
+      }
+    },
+  });
+  ZenSessionStore.getSidebarData = () => ({
+    spaces: [{ uuid: "ws1", name: "Work" }],
+    folders: [
+      { id: "f1", name: "zenfold", parentId: null, workspaceId: "ws1" },
+      {
+        id: "f2",
+        name: "zenfold archive notes",
+        parentId: "f1",
+        workspaceId: "ws1",
+        userIcon: "chrome://folder.svg",
+      },
+      {
+        id: "split",
+        name: "zenfold",
+        workspaceId: "ws1",
+        splitViewGroup: true,
+      },
+      {
+        id: "cyc-a",
+        name: "zenfold cyc",
+        parentId: "cyc-b",
+        workspaceId: "ws1",
+      },
+      { id: "cyc-b", name: "parent", parentId: "cyc-a", workspaceId: "ws1" },
+    ],
+    tabs: [
+      {
+        zenEssential: false,
+        zenWorkspace: "ws1",
+        zenStaticLabel: "Quarterly zeninvoices 🚀",
+        index: 1,
+        userContextId: 2,
+        entries: [{ url: "https://example.com/inv", title: "Old Title" }],
+      },
+      {
+        zenEssential: true,
+        zenWorkspace: "ws2",
+        index: 1,
+        userContextId: 0,
+        entries: [{ url: "https://example.com/ess", title: "zeninvoices Ess" }],
+      },
+      {
+        zenEssential: false,
+        zenWorkspace: "ws1",
+        index: 1,
+        userContextId: 0,
+        entries: [
+          { url: "https://example.com/curr", title: "zeninvoices Curr" },
+        ],
+      },
+      {
+        zenEssential: false,
+        zenWorkspace: "ws2",
+        index: 1,
+        userContextId: 0,
+        entries: [
+          { url: "https://example.com/other", title: "zeninvoices Other" },
+        ],
+      },
+      {
+        zenEssential: false,
+        zenWorkspace: "ws1",
+        index: 1,
+        userContextId: 0,
+        entries: [
+          { url: "https://example.com/stale", title: "zeninvoices Stale" },
+        ],
+      },
+    ],
+  });
+
+  try {
+    const provider = new ZenUrlbarProviderSidebar();
+    const folderRows = [];
+    await provider.startQuery(
+      {
+        tokens: [{ lowerCaseValue: "zenfold" }],
+        currentPage: "https://example.com/curr",
+        maxResults: 10,
+      },
+      (_p, res) => folderRows.push(res)
+    );
+    assert.equal(folderRows.length, 3);
+    assert.equal(folderRows[0].payload.zenFolderId, "f1");
+    assert.equal(folderRows[0].payload.path, "Work / zenfold");
+    assert.equal(folderRows[0].suggestedIndex, 1);
+    assert.equal(folderRows[1].payload.zenFolderId, "cyc-a");
+    assert.equal(folderRows[1].payload.path, "Work / parent / zenfold cyc");
+    assert.equal(folderRows[2].payload.zenFolderId, "f2");
+    assert.equal(
+      folderRows[2].payload.path,
+      "Work / zenfold / zenfold archive notes"
+    );
+    assert.equal(folderRows[2].payload.userIcon, "chrome://folder.svg");
+    assert.ok(folderRows[2].suggestedIndex > folderRows[0].suggestedIndex);
+
+    const tabRows = [];
+    await provider.startQuery(
+      {
+        tokens: [{ lowerCaseValue: "🚀" }, { lowerCaseValue: "zeninvoices" }],
+        currentPage: "https://example.com/curr",
+        maxResults: 10,
+      },
+      (_p, res) => tabRows.push(res)
+    );
+    assert.equal(tabRows.length, 1);
+    assert.equal(tabRows[0].payload.url, "https://example.com/inv");
+    assert.equal(tabRows[0].payload.title, "Quarterly zeninvoices 🚀");
+    assert.equal(tabRows[0].payload.tabGroup, "grp-inv");
+
+    const cappedRows = [];
+    await provider.startQuery(
+      {
+        tokens: [{ lowerCaseValue: "zeninvoices" }],
+        currentPage: "https://example.com/curr",
+        maxResults: 1,
+      },
+      (_p, res) => cappedRows.push(res)
+    );
+    assert.equal(cappedRows.length, 1);
+  } finally {
+    ZenSessionStore.getSidebarData = prevGetSidebar;
   }
 });

@@ -567,3 +567,302 @@ mod projection_tests {
         assert_eq!(child_sequence(&seq_input), vec!["t1", "f-root", "split-1"]);
     }
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingBatchRecord {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub has_data: bool,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifiedBatch {
+    pub containers: Vec<usize>,
+    pub spaces: Vec<usize>,
+    pub tabs: Vec<usize>,
+    pub folders: Vec<usize>,
+    pub splits: Vec<usize>,
+    pub layout: Option<usize>,
+    pub deleted: Vec<usize>,
+    pub handled: Vec<usize>,
+}
+
+/// Classifies incoming Spaces Sync records into typed index buckets.
+pub fn classify_incoming_batch(
+    records: &[IncomingBatchRecord],
+    sync_normal_tabs: bool,
+) -> ClassifiedBatch {
+    let mut out = ClassifiedBatch::default();
+    for (idx, record) in records.iter().enumerate() {
+        let Some(id) = record.id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if record.deleted {
+            if id != "layout" {
+                out.deleted.push(idx);
+            }
+            out.handled.push(idx);
+            continue;
+        }
+        if !record.has_data {
+            continue;
+        }
+        if record.pinned == Some(false) && !sync_normal_tabs {
+            continue;
+        }
+        match record.kind.as_deref() {
+            Some("container") => out.containers.push(idx),
+            Some("space") => out.spaces.push(idx),
+            Some("tab") => out.tabs.push(idx),
+            Some("folder") => out.folders.push(idx),
+            Some("split") => out.splits.push(idx),
+            Some("layout") => out.layout = Some(idx),
+            _ => continue,
+        }
+        out.handled.push(idx);
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderParentEdge {
+    pub key: String,
+    #[serde(default)]
+    pub parent_folder_id: Option<String>,
+}
+
+/// Orders folder indices parents-first, guarding against corrupt parent cycles.
+pub fn order_folders_parents_first(folders: &[FolderParentEdge]) -> Vec<usize> {
+    let parents: BTreeMap<&str, Option<&str>> = folders
+        .iter()
+        .map(|f| (f.key.as_str(), non_empty(f.parent_folder_id.as_deref())))
+        .collect();
+    let depth_of = |key: &str| {
+        let mut seen = BTreeSet::new();
+        seen.insert(key);
+        let mut depth = 0usize;
+        let mut parent = parents.get(key).copied().flatten();
+        while let Some(pid) = parent {
+            if !parents.contains_key(pid) || !seen.insert(pid) {
+                break;
+            }
+            depth += 1;
+            parent = parents.get(pid).copied().flatten();
+        }
+        depth
+    };
+    let mut indices: Vec<usize> = (0..folders.len()).collect();
+    indices.sort_by_key(|&i| depth_of(folders[i].key.as_str()));
+    indices
+}
+
+/// Mirrors the skip/retarget decision in `ZenSpacesSyncApplier.#retargetUnloadedTab`.
+pub fn should_retarget_unloaded_tab(
+    entries: &[TabEntryInput],
+    index: Option<i64>,
+    target_url: &str,
+    target_title: &str,
+    previous_pin_url: Option<&str>,
+) -> bool {
+    let mut current_url: Option<&str> = None;
+    let mut current_title = "";
+    if !entries.is_empty() {
+        let len = entries.len() as i64;
+        let idx = (index.filter(|&i| i != 0).unwrap_or(len) - 1).clamp(0, len - 1) as usize;
+        current_url = non_empty(entries[idx].url.as_deref());
+        current_title = entries[idx].title.as_deref().unwrap_or("");
+    }
+    let prev = non_empty(previous_pin_url);
+    if current_url == Some(target_url) && current_title == target_title {
+        return false;
+    }
+    if let (Some(curr), Some(prev_url)) = (current_url, prev)
+        && curr != target_url
+        && curr != prev_url
+    {
+        return false;
+    }
+    true
+}
+
+/// Merges a layout record's space order with existing local spaces.
+/// Returns `Some(indices)` only when the resulting order differs and preserves count.
+pub fn merge_space_order(current_uuids: &[String], layout_uuids: &[String]) -> Option<Vec<usize>> {
+    if layout_uuids.len() <= 1 {
+        return None;
+    }
+    let by_uuid: BTreeMap<&str, usize> = current_uuids
+        .iter()
+        .enumerate()
+        .map(|(i, uuid)| (uuid.as_str(), i))
+        .collect();
+    let layout_set: BTreeSet<&str> = layout_uuids.iter().map(String::as_str).collect();
+    let mut ordered: Vec<usize> = layout_uuids
+        .iter()
+        .filter_map(|uuid| by_uuid.get(uuid.as_str()).copied())
+        .collect();
+    for (idx, uuid) in current_uuids.iter().enumerate() {
+        if !layout_set.contains(uuid.as_str()) {
+            ordered.push(idx);
+        }
+    }
+    if ordered.len() != current_uuids.len() {
+        return None;
+    }
+    let changed = ordered
+        .iter()
+        .enumerate()
+        .any(|(i, &orig_idx)| current_uuids[i] != current_uuids[orig_idx]);
+    changed.then_some(ordered)
+}
+
+#[cfg(test)]
+mod applier_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_batches_respects_normal_tabs_and_layout_tombstones() {
+        let records = vec![
+            IncomingBatchRecord::default(),
+            IncomingBatchRecord {
+                id: Some("layout".to_owned()),
+                deleted: true,
+                ..Default::default()
+            },
+            IncomingBatchRecord {
+                id: Some("t-del".to_owned()),
+                deleted: true,
+                ..Default::default()
+            },
+            IncomingBatchRecord {
+                id: Some("no-data".to_owned()),
+                kind: Some("tab".to_owned()),
+                ..Default::default()
+            },
+            IncomingBatchRecord {
+                id: Some("normal".to_owned()),
+                has_data: true,
+                pinned: Some(false),
+                kind: Some("tab".to_owned()),
+                ..Default::default()
+            },
+            IncomingBatchRecord {
+                id: Some("future".to_owned()),
+                has_data: true,
+                kind: Some("widget".to_owned()),
+                ..Default::default()
+            },
+            IncomingBatchRecord {
+                id: Some("sp1".to_owned()),
+                has_data: true,
+                kind: Some("space".to_owned()),
+                ..Default::default()
+            },
+            IncomingBatchRecord {
+                id: Some("layout".to_owned()),
+                has_data: true,
+                kind: Some("layout".to_owned()),
+                ..Default::default()
+            },
+        ];
+        let off = classify_incoming_batch(&records, false);
+        assert_eq!(off.deleted, vec![2]);
+        assert_eq!(off.tabs, Vec::<usize>::new());
+        assert_eq!(off.spaces, vec![6]);
+        assert_eq!(off.layout, Some(7));
+        assert_eq!(off.handled, vec![1, 2, 6, 7]);
+
+        let on = classify_incoming_batch(&records, true);
+        assert_eq!(on.tabs, vec![4]);
+        assert_eq!(on.handled, vec![1, 2, 4, 6, 7]);
+    }
+
+    #[test]
+    fn orders_folders_checks_retarget_and_merges_space_order() {
+        let folders = vec![
+            FolderParentEdge {
+                key: "child".to_owned(),
+                parent_folder_id: Some("mid".to_owned()),
+            },
+            FolderParentEdge {
+                key: "root".to_owned(),
+                parent_folder_id: None,
+            },
+            FolderParentEdge {
+                key: "mid".to_owned(),
+                parent_folder_id: Some("root".to_owned()),
+            },
+            FolderParentEdge {
+                key: "cyc-a".to_owned(),
+                parent_folder_id: Some("cyc-b".to_owned()),
+            },
+            FolderParentEdge {
+                key: "cyc-b".to_owned(),
+                parent_folder_id: Some("cyc-a".to_owned()),
+            },
+        ];
+        let ordered = order_folders_parents_first(&folders);
+        let pos = |k: &str| ordered.iter().position(|&i| folders[i].key == k).unwrap();
+        assert!(pos("root") < pos("mid"));
+        assert!(pos("mid") < pos("child"));
+        assert_eq!(ordered.len(), 5);
+
+        let entries = vec![TabEntryInput {
+            url: Some("https://a.test".to_owned()),
+            title: Some("Title A".to_owned()),
+        }];
+        assert!(!should_retarget_unloaded_tab(
+            &entries,
+            Some(1),
+            "https://a.test",
+            "Title A",
+            None
+        ));
+        assert!(should_retarget_unloaded_tab(
+            &entries,
+            Some(1),
+            "https://a.test",
+            "Title B",
+            None
+        ));
+        assert!(!should_retarget_unloaded_tab(
+            &entries,
+            Some(1),
+            "https://new.test",
+            "New",
+            Some("https://old-pin.test")
+        ));
+        assert!(should_retarget_unloaded_tab(
+            &entries,
+            Some(1),
+            "https://new.test",
+            "New",
+            Some("https://a.test")
+        ));
+
+        let current = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        assert_eq!(merge_space_order(&current, &["b".to_owned()]), None);
+        assert_eq!(
+            merge_space_order(&current, &["a".to_owned(), "b".to_owned()]),
+            None
+        );
+        assert_eq!(
+            merge_space_order(&current, &["c".to_owned(), "a".to_owned()]),
+            Some(vec![2, 0, 1])
+        );
+        assert_eq!(
+            merge_space_order(&current, &["a".to_owned(), "a".to_owned(), "b".to_owned()]),
+            None
+        );
+    }
+}

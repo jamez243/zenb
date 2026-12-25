@@ -4,12 +4,11 @@
 
 import {
   canonicalJSON,
-  LAYOUT_RECORD_ID,
-  RECORD_KINDS,
   syncableIconUrl,
   syncLog,
   ZenSpacesSyncModel,
 } from "resource:///modules/zen/ZenSpacesSyncModel.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
@@ -69,63 +68,40 @@ class nsZenSpacesSyncApplier {
    * @returns {Array<string>} ids of records that failed to apply.
    */
   async applyBatch(records) {
+    const batch = zenRust("syncClassifyBatch", {
+      records: records.map(record => ({
+        id: typeof record.id === "string" ? record.id : null,
+        deleted: !!record.deleted,
+        hasData: !!record.cleartext?.data,
+        pinned:
+          typeof record.cleartext?.data?.pinned === "boolean"
+            ? record.cleartext.data.pinned
+            : null,
+        kind:
+          typeof record.cleartext?.kind === "string"
+            ? record.cleartext.kind
+            : null,
+      })),
+      syncNormalTabs: !!lazy.syncNormalTabs,
+    });
+    const toEntry = idx => ({
+      key: records[idx].id,
+      data: records[idx].cleartext.data,
+      record: records[idx],
+    });
     const incoming = {
-      containers: [],
-      spaces: [],
-      tabs: [],
-      folders: [],
-      splits: [],
-      layout: null,
-      deleted: [],
+      containers: batch.containers.map(toEntry),
+      spaces: batch.spaces.map(toEntry),
+      tabs: batch.tabs.map(toEntry),
+      folders: batch.folders.map(toEntry),
+      splits: batch.splits.map(toEntry),
+      layout: batch.layout !== null ? toEntry(batch.layout) : null,
+      deleted: batch.deleted.map(idx => ({
+        key: records[idx].id,
+        record: records[idx],
+      })),
     };
-    const handled = new Set();
-
-    for (const record of records) {
-      if (typeof record.id !== "string" || !record.id) {
-        continue;
-      }
-      if (record.deleted) {
-        if (record.id !== LAYOUT_RECORD_ID) {
-          incoming.deleted.push({ key: record.id, record });
-        }
-        handled.add(record);
-        continue;
-      }
-      const data = record.cleartext?.data;
-      if (!data) {
-        continue;
-      }
-      if (data.pinned === false && !lazy.syncNormalTabs) {
-        // Normal-tab syncing is off here: leave the record untouched and
-        // unacknowledged, like an unknown kind.
-        continue;
-      }
-      const entry = { key: record.id, data, record };
-      switch (record.cleartext.kind) {
-        case RECORD_KINDS.CONTAINER:
-          incoming.containers.push(entry);
-          break;
-        case RECORD_KINDS.SPACE:
-          incoming.spaces.push(entry);
-          break;
-        case RECORD_KINDS.TAB:
-          incoming.tabs.push(entry);
-          break;
-        case RECORD_KINDS.FOLDER:
-          incoming.folders.push(entry);
-          break;
-        case RECORD_KINDS.SPLIT:
-          incoming.splits.push(entry);
-          break;
-        case RECORD_KINDS.LAYOUT:
-          incoming.layout = entry;
-          break;
-        default:
-          // Unknown kind (newer client): leave untouched and unacknowledged.
-          continue;
-      }
-      handled.add(record);
-    }
+    const handled = new Set(batch.handled.map(idx => records[idx]));
 
     syncLog(
       `incoming batch: ${incoming.containers.length} containers, ` +
@@ -422,22 +398,13 @@ class nsZenSpacesSyncApplier {
 
   async #applyFolders(win, folders, fail) {
     // Parents before children so nesting targets exist.
-    const depths = new Map(folders.map(f => [f.key, f.data.parentFolderId]));
-    const depthOf = key => {
-      // The seen set only guards against a corrupt parentId cycle.
-      const seen = new Set([key]);
-      let depth = 0;
-      let parent = depths.get(key);
-      while (parent && depths.has(parent) && !seen.has(parent)) {
-        seen.add(parent);
-        depth++;
-        parent = depths.get(parent);
-      }
-      return depth;
-    };
-    const ordered = [...folders].sort(
-      (a, b) => depthOf(a.key) - depthOf(b.key)
-    );
+    const order = zenRust("syncOrderFolders", {
+      folders: folders.map(f => ({
+        key: f.key,
+        parentFolderId: f.data.parentFolderId ?? null,
+      })),
+    });
+    const ordered = order.map(idx => folders[idx]);
 
     for (const { key: folderId, data, record } of ordered) {
       try {
@@ -678,25 +645,17 @@ class nsZenSpacesSyncApplier {
     try {
       const state = JSON.parse(win.SessionStore.getTabState(tab));
       const entries = state.entries || [];
-      let currentUrl = null;
-      let currentTitle = "";
-      if (entries.length) {
-        const index = Math.min(
-          Math.max((state.index || entries.length) - 1, 0),
-          entries.length - 1
-        );
-        currentUrl = entries[index]?.url || null;
-        currentTitle = entries[index]?.title || "";
-      }
-      if (
-        // A remote record can retitle a tab without moving it, so only skip
-        // the retarget when the title matches as well as the url.
-        (currentUrl === data.url && currentTitle === (data.title || "")) ||
-        (currentUrl &&
-          currentUrl !== data.url &&
-          previousPinUrl &&
-          currentUrl !== previousPinUrl)
-      ) {
+      const shouldRetarget = zenRust("syncShouldRetargetTab", {
+        entries: entries.map(entry => ({
+          url: typeof entry?.url === "string" ? entry.url : null,
+          title: typeof entry?.title === "string" ? entry.title : null,
+        })),
+        index: typeof state.index === "number" ? state.index : null,
+        targetUrl: data.url,
+        targetTitle: data.title || "",
+        previousPinUrl: previousPinUrl ?? null,
+      });
+      if (!shouldRetarget) {
         return;
       }
       state.entries = [
@@ -939,20 +898,14 @@ class nsZenSpacesSyncApplier {
       }
       if (Array.isArray(data.spaces) && data.spaces.length > 1) {
         const current = win.gZenWorkspaces.getWorkspaces();
-        const byUuid = new Map(current.map(s => [s.uuid, s]));
-        const ordered = data.spaces
-          .map(uuid => byUuid.get(uuid))
-          .filter(Boolean);
-        for (const space of current) {
-          if (!data.spaces.includes(space.uuid)) {
-            ordered.push(space);
-          }
-        }
-        const changedOrder = ordered.some(
-          (space, i) => current[i]?.uuid !== space.uuid
-        );
-        if (changedOrder && ordered.length === current.length) {
-          win.gZenWindowSync.propagateWorkspacesToAllWindows(ordered);
+        const order = zenRust("syncMergeSpaceOrder", {
+          currentUuids: current.map(s => s.uuid),
+          layoutUuids: data.spaces,
+        });
+        if (order) {
+          win.gZenWindowSync.propagateWorkspacesToAllWindows(
+            order.map(i => current[i])
+          );
         }
       }
     } catch (e) {

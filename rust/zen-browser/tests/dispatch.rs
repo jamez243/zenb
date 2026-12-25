@@ -816,4 +816,309 @@ fn dispatches_every_request_variant_and_reports_invalid_json() {
         }))["value"],
         "width=680,height=66,centerscreen"
     );
+
+    // Wave 6: session
+    assert_eq!(
+        call(json!({
+            "op": "sessionBackupRecoveryOrder",
+            "cleanPath": "b/clean.jsonlz4",
+            "recoveryPath": "b/recovery.baklz4",
+            "prefix": "b/zen-sessions-",
+            "children": ["b/zen-sessions-1", "b/zen-sessions-2", "b/other"]
+        }))["value"],
+        json!([
+            "b/clean.jsonlz4",
+            "b/recovery.baklz4",
+            "b/zen-sessions-2",
+            "b/zen-sessions-1"
+        ])
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionBackupFilename",
+            "year": 2026,
+            "month": 12,
+            "day": 5,
+            "hour": 14,
+            "hourSpan": 3
+        }))["value"],
+        "zen-sessions-2026-12-05-12.jsonlz4"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionBackupsToDelete",
+            "prefix": "b/zen-sessions-",
+            "children": ["b/zen-sessions-1", "b/zen-sessions-2", "b/zen-sessions-3"],
+            "maxBackups": 1
+        }))["value"],
+        json!(["b/zen-sessions-1", "b/zen-sessions-2"])
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionIsWindowSaveable",
+            "flags": { "isPopup": false, "isTaskbarTab": false, "isZenUnsynced": false, "spacesLen": 1 }
+        }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionIsNormalWindow",
+            "flags": { "isPrivate": true, "spacesLen": 1 }
+        }))["value"],
+        false
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionShouldRestoreOnlyPinned",
+            "buildId": "2",
+            "lastBuildId": "2",
+            "startupPage": 1,
+            "permanentPrivateBrowsing": false
+        }))["value"],
+        json!({ "buildIdChanged": false, "restoreOnlyPinned": true })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionCollectUsedTabs",
+            "tabs": [
+                { "winIdx": 0, "tabIdx": 0, "syncIdKind": "string", "syncId": "a", "entriesLen": 1, "firstEntryUrl": "about:blank", "isActiveTab": true },
+                { "winIdx": 1, "tabIdx": 0, "syncIdKind": "string", "syncId": "a", "entriesLen": 1, "firstEntryUrl": "https://ok.test" }
+            ]
+        }))["value"],
+        json!([[1, 0]])
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionSelectMigrationWindowFallback",
+            "hasWindows": false,
+            "closedWindows": [{ "isPrivate": true }, { "isPopup": false }]
+        }))["value"],
+        json!({ "action": "useClosedWindow", "index": 1 })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sessionMigratePinLabels",
+            "pins": [{ "uuid": "p1", "title": "Renamed", "editedTitle": true }],
+            "storeIds": ["p1", "p2"]
+        }))["value"],
+        json!([{ "action": "set", "title": "Renamed" }, { "action": "leave" }])
+    );
+
+    // Wave 6: media
+    assert_eq!(
+        call(json!({ "op": "mediaFormatTime", "seconds": 65.2 }))["value"],
+        "1:06"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "mediaPositionSnapshot",
+            "position": 30.0,
+            "duration": 120.0,
+            "durationInfinite": false
+        }))["value"]["progress"],
+        25.0
+    );
+    assert_eq!(
+        call(json!({
+            "op": "mediaAdvancePosition",
+            "position": 119.0,
+            "duration": 120.0,
+            "playbackRate": 2.0
+        }))["value"]["position"],
+        120.0
+    );
+    assert_eq!(
+        call(json!({ "op": "mediaSeekPosition", "percent": 50.0, "duration": 180.0 }))["value"]["formatted"],
+        "1:30"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "mediaCanPip",
+            "isSharing": false,
+            "totalPipCount": 1,
+            "totalPipDisabled": 0,
+            "respectPipDisabled": true
+        }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({
+            "op": "mediaCardVisible",
+            "isSharing": false,
+            "isPipOrFullscreen": false,
+            "selectedBrowserId": 1,
+            "cardBrowserId": 2
+        }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "mediaStackLayout", "visibleCount": 4 }))["value"]["stackBehind"],
+        2
+    );
+
+    // Wave 6: toolbar & portrait
+    assert_eq!(
+        call(json!({
+            "op": "toolbarIsLocalDevUri",
+            "scheme": "http",
+            "asciiHost": "::1"
+        }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "toolbarRelativeLuminance", "rgb": [0.0, 0.0, 0.0] }))["value"],
+        0.0
+    );
+    let packed = call(json!({ "op": "toolbarPackColor", "rgb": [20.0, 40.0, 160.0] }))["value"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        call(json!({ "op": "toolbarFormatBoostedColor", "boosted": packed }))["value"],
+        json!({ "css": "rgb(20,40,160)", "colorScheme": "dark" })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "toolbarAddressParts",
+            "scheme": "https",
+            "displayHost": "www.example.com",
+            "baseDomain": "example.com",
+            "spec": "www.example.com/",
+            "fullUrl": false
+        }))["value"],
+        json!(["", "example.com", ""])
+    );
+    assert_eq!(
+        call(json!({
+            "op": "toolbarDeveloperHostSublabel",
+            "hostPort": "www.localhost:3000",
+            "host": "localhost"
+        }))["value"],
+        "localhost:3000"
+    );
+    assert_eq!(
+        call(json!({ "op": "portraitDetectMime", "header": [0x89, 0x50, 0x4e, 0x47] }))["value"],
+        "image/png"
+    );
+    assert_eq!(
+        call(json!({ "op": "portraitEase", "progress": 0.5, "easeOut": true }))["value"],
+        0.75
+    );
+    assert_eq!(
+        call(json!({ "op": "portraitLerpHue", "from": 350.0, "to": 10.0, "progress": 0.5 }))["value"],
+        360.0
+    );
+    assert_eq!(
+        call(json!({ "op": "portraitGradientColors", "hue": 48.0 }))["value"]["topLeft"],
+        "oklch(80% 0.14 18 / 1)"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "portraitLayout",
+            "screenWidth": 1000.0,
+            "screenHeight": 500.0,
+            "dpr": 2.0,
+            "snapshotWidth": 1600.0,
+            "snapshotHeight": 1000.0
+        }))["value"]["cardWidth"],
+        1216.0
+    );
+    assert_eq!(
+        call(json!({
+            "op": "portraitCoverRect",
+            "targetWidth": 64.0,
+            "targetHeight": 64.0,
+            "imageWidth": 200.0,
+            "imageHeight": 100.0
+        }))["value"]["x"],
+        -32.0
+    );
+
+    // Wave 6: sync applier
+    assert_eq!(
+        call(json!({
+            "op": "syncClassifyBatch",
+            "records": [
+                { "id": "layout", "deleted": true },
+                { "id": "s1", "hasData": true, "kind": "space" }
+            ],
+            "syncNormalTabs": false
+        }))["value"],
+        json!({
+            "containers": [],
+            "spaces": [1],
+            "tabs": [],
+            "folders": [],
+            "splits": [],
+            "layout": null,
+            "deleted": [],
+            "handled": [0, 1]
+        })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "syncOrderFolders",
+            "folders": [
+                { "key": "child", "parentFolderId": "root" },
+                { "key": "root", "parentFolderId": null }
+            ]
+        }))["value"],
+        json!([1, 0])
+    );
+    assert_eq!(
+        call(json!({
+            "op": "syncShouldRetargetTab",
+            "entries": [{ "url": "https://a.test", "title": "A" }],
+            "index": 1,
+            "targetUrl": "https://a.test",
+            "targetTitle": "A"
+        }))["value"],
+        false
+    );
+    assert_eq!(
+        call(json!({
+            "op": "syncMergeSpaceOrder",
+            "currentUuids": ["a", "b", "c"],
+            "layoutUuids": ["c", "a"]
+        }))["value"],
+        json!([2, 0, 1])
+    );
+
+    // Wave 6: sidebar urlbar
+    assert_eq!(
+        call(json!({
+            "op": "sidebarScore",
+            "tokens": ["zen"],
+            "text": "zen docs"
+        }))["value"],
+        0.375
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sidebarMatchFolders",
+            "folders": [{ "id": "f1", "name": "Zen", "workspaceId": "ws1" }],
+            "spaces": [{ "uuid": "ws1", "name": "Work" }],
+            "tokens": ["zen"],
+            "maxResults": 10
+        }))["value"][0]["path"],
+        "Work / Zen"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sidebarMatchTabs",
+            "tabs": [{
+                "zenEssential": false,
+                "zenWorkspace": "ws1",
+                "zenStaticLabel": "Invoice",
+                "index": 1,
+                "userContextId": 0,
+                "entries": [{ "url": "https://example.com/", "title": "Home" }]
+            }],
+            "openTabsByUrl": { "https://example.com/": [{ "userContextId": 0, "tabGroup": null }] },
+            "activeSpace": "ws1",
+            "currentPage": "about:newtab",
+            "tokens": ["inv"],
+            "maxResults": 10
+        }))["value"][0]["title"],
+        "Invoice"
+    );
 }

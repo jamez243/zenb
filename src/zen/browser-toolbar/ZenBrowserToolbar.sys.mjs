@@ -3,6 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import { ZenUIComponent } from "resource:///modules/zen/ui/ZenUIComponent.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -24,10 +25,22 @@ const POLICY_DISABLED_PREF = "devtools.policy.disabled";
 const REASONS = ["developer", "split"];
 
 export function isLocalDevelopmentURI(uri) {
-  if (!uri || (!uri.schemeIs("http") && !uri.schemeIs("https"))) {
+  if (!uri) {
     return false;
   }
-  return ["localhost", "127.0.0.1", "::1"].includes(uri.asciiHost);
+  const scheme = uri.schemeIs("http")
+    ? "http"
+    : uri.schemeIs("https")
+      ? "https"
+      : null;
+  if (!scheme) {
+    return false;
+  }
+  let asciiHost = null;
+  try {
+    asciiHost = uri.asciiHost;
+  } catch {}
+  return zenRust("toolbarIsLocalDevUri", { scheme, asciiHost });
 }
 
 /**
@@ -77,16 +90,6 @@ export function setDeveloperModeAllowed(uri, allowed) {
     "zen-developer-mode",
     allowed ? Services.perms.ALLOW_ACTION : Services.perms.DENY_ACTION
   );
-}
-
-function relativeLuminance(rgb) {
-  const [r, g, b] = rgb.map(channel => {
-    const value = channel / 255;
-    return value <= 0.03928
-      ? value / 12.92
-      : Math.pow((value + 0.055) / 1.055, 2.4);
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 /**
@@ -214,19 +217,11 @@ export class ZenBrowserToolbar extends ZenUIComponent {
       toolbar.style.removeProperty("color-scheme");
       return;
     }
-    const [r, g, b] = rgb;
-    const boosted = lazy.boosts.resolveColor(
-      browser.browsingContext,
-      (0xff000000 | (b << 16) | (g << 8) | r) >>> 0
-    );
-    const shown = [
-      boosted & 0xff,
-      (boosted >>> 8) & 0xff,
-      (boosted >>> 16) & 0xff,
-    ];
-    toolbar.style.backgroundColor = `rgb(${shown})`;
-    toolbar.style.colorScheme =
-      relativeLuminance(shown) > 0.179 ? "light" : "dark";
+    const packed = zenRust("toolbarPackColor", { rgb });
+    const boosted = lazy.boosts.resolveColor(browser.browsingContext, packed);
+    const formatted = zenRust("toolbarFormatBoostedColor", { boosted });
+    toolbar.style.backgroundColor = formatted.css;
+    toolbar.style.colorScheme = formatted.colorScheme;
   }
 
   onLocationChange(webProgress, request, location) {
@@ -400,7 +395,10 @@ export class ZenBrowserToolbar extends ZenUIComponent {
     }
     const label = tab.querySelector(".zen-tab-sublabel");
     if (active) {
-      const host = (uri.hostPort || uri.host).replace(/^www\./, "");
+      const host = zenRust("toolbarDeveloperHostSublabel", {
+        hostPort: uri.hostPort || null,
+        host: uri.host || null,
+      });
       tab.setAttribute("zen-developer-sublabel", "true");
       tab.setAttribute("zen-show-sublabel", host);
       if (label) {
@@ -636,30 +634,22 @@ export class ZenBrowserToolbar extends ZenUIComponent {
   }
 
   #addressParts(exposable, spec) {
-    const trimmed = spec.replace(/\/$/, "");
-    if (!exposable || !/^https?$/.test(exposable.scheme)) {
-      return ["", "", trimmed];
+    let baseDomain = null;
+    if (exposable) {
+      try {
+        baseDomain = Services.eTLD.getBaseDomain(exposable);
+      } catch {}
     }
-    const host = exposable.displayHost;
-    const labels = host.split(".");
-    let domainLabels = labels.length;
-    try {
-      domainLabels = Services.eTLD.getBaseDomain(exposable).split(".").length;
-    } catch {}
-    const domain = labels.slice(-domainLabels).join(".");
-    const subdomain = host.slice(0, host.length - domain.length);
-    const hostStart = trimmed.indexOf(host);
-    if (
-      hostStart == -1 ||
-      !Services.prefs.getBoolPref("zen.browser-toolbar.full-url", false)
-    ) {
-      return [subdomain.replace(/^www\./, ""), domain, ""];
-    }
-    return [
-      trimmed.slice(0, hostStart) + subdomain,
-      domain,
-      trimmed.slice(hostStart + host.length),
-    ];
+    return zenRust("toolbarAddressParts", {
+      scheme: exposable?.scheme ?? null,
+      displayHost: exposable?.displayHost ?? null,
+      baseDomain,
+      spec,
+      fullUrl: Services.prefs.getBoolPref(
+        "zen.browser-toolbar.full-url",
+        false
+      ),
+    });
   }
 
   #browserOf(element) {
