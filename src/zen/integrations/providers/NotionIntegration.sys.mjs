@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 import {
   ZenIntegrationError,
   nsZenIntegration,
@@ -50,14 +51,11 @@ export class nsZenNotionIntegration extends nsZenIntegration {
   }
 
   itemUrl(item) {
-    if (!item.id) {
-      return this.homeUrl;
-    }
-    const slug = (item.title ?? "")
-      .replace(/[^\p{L}\p{N}]+/gu, "-")
-      .replace(/^-|-$/g, "");
-    const id = item.id.replace(/-/g, "");
-    return `${this.#origin}/p/${slug ? `${slug}-${id}` : id}`;
+    return zenRust("notionItemUrl", {
+      origin: this.#origin,
+      id: item?.id,
+      title: item?.title,
+    });
   }
 
   async #post(path, body) {

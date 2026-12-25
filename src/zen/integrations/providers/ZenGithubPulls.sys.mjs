@@ -2,14 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 /**
  * @param {nsIURI} uri
  * @returns {{repo: string, number: number} | null} The pull request a GitHub
  *   page is about, or null for any other page.
  */
 export function parsePullUrl(uri) {
-  const match = /^\/([^/]+\/[^/]+)\/pull\/(\d+)(?:\/|$)/.exec(uri.filePath);
-  return match ? { repo: match[1], number: Number(match[2]) } : null;
+  return zenRust("githubParsePullUrl", { filePath: uri?.filePath ?? "" });
 }
 
 /**
@@ -20,7 +21,7 @@ export function parsePullUrl(uri) {
  * @returns {string}
  */
 export function authorName(login) {
-  return (login ?? "").replace(/\[bot\]$/, "");
+  return zenRust("githubAuthorName", { login });
 }
 
 /**
@@ -30,18 +31,5 @@ export function authorName(login) {
  * @returns {object}
  */
 export function pullItem(pr) {
-  const author = authorName(pr.author?.displayLogin);
-  return {
-    id: pr.id ?? `${pr.repoNameWithOwner}#${pr.number}`,
-    repo: pr.repoNameWithOwner,
-    number: pr.number,
-    title: pr.title ?? "",
-    author,
-    avatarUrl: author ? `https://github.com/${author}.png?size=40` : "",
-    url: pr.permalink,
-    state: pr.displayState ?? pr.state ?? "OPEN",
-    isDraft: !!pr.isDraft,
-    commentCount: pr.commentCount ?? 0,
-    updatedAt: Date.parse(pr.updatedAt) || 0,
-  };
+  return zenRust("githubPullItem", { pr });
 }

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 import {
   ZenIntegrationError,
   nsZenIntegration,
@@ -29,9 +30,11 @@ export class nsZenGoogleIntegration extends nsZenIntegration {
    * @returns {string} A slot number or an email address.
    */
   static scope(uri) {
-    const inPath = new RegExp(`/${this.app}/u/([^/]+)`).exec(uri.filePath)?.[1];
-    const authuser = new URLSearchParams(uri.query).get("authuser");
-    return decodeURIComponent(inPath || authuser || "0").toLowerCase();
+    return zenRust("googleIntegrationScope", {
+      app: this.app,
+      filePath: uri?.filePath ?? "",
+      query: uri?.query ?? "",
+    });
   }
 
   /**

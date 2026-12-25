@@ -5,8 +5,12 @@
 pub mod boosts;
 pub mod crypto;
 pub mod gradient;
+pub mod integrations;
 pub mod kbs;
+pub mod library;
+pub mod little_window;
 pub mod live_folders;
+pub mod migration;
 pub mod mods;
 pub mod share;
 pub mod split;

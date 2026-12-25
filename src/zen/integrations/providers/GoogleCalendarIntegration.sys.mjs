@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { ZenIntegrationError } from "resource:///modules/zen/integrations/ZenIntegration.sys.mjs";
 import {
@@ -40,7 +41,9 @@ export class nsZenGoogleCalendarIntegration extends nsZenGoogleIntegration {
    *   build without the key file gets.
    */
   static usableKey(key = "") {
-    return key.startsWith("no-") && key.endsWith("-key") ? "" : key;
+    return zenRust("googleCalendarUsableKey", {
+      key: typeof key === "string" ? key : "",
+    });
   }
 
   static matches(uri) {
@@ -109,28 +112,13 @@ export class nsZenGoogleCalendarIntegration extends nsZenGoogleIntegration {
       userContextId: this.userContextId,
     });
     const cookieValue = name => cookies.find(c => c.name === name)?.value;
-    const ts = Date.now();
-    const hashOf = async value => {
-      const digest = await crypto.subtle.digest(
-        "SHA-1",
-        new TextEncoder().encode(`${ts} ${value} ${CALENDAR_ORIGIN}`)
-      );
-      return Array.from(new Uint8Array(digest), byte =>
-        byte.toString(16).padStart(2, "0")
-      ).join("");
-    };
-    const parts = [];
-    for (const [scheme, name] of [
-      ["SAPISIDHASH", "SAPISID"],
-      ["SAPISID1PHASH", "__Secure-1PAPISID"],
-      ["SAPISID3PHASH", "__Secure-3PAPISID"],
-    ]) {
-      const value = cookieValue(name);
-      if (value) {
-        parts.push(`${scheme} ${ts}_${await hashOf(value)}`);
-      }
-    }
-    return parts.join(" ");
+    return zenRust("googleSapisidAuth", {
+      tsMs: Date.now(),
+      origin: CALENDAR_ORIGIN,
+      sapisid: cookieValue("SAPISID"),
+      sapisid1p: cookieValue("__Secure-1PAPISID"),
+      sapisid3p: cookieValue("__Secure-3PAPISID"),
+    });
   }
 
   async fetchItems() {
@@ -148,13 +136,11 @@ export class nsZenGoogleCalendarIntegration extends nsZenGoogleIntegration {
         return items;
       })
     );
-    const seen = new Set();
-    const now = Date.now();
-    return lists
-      .flat()
-      .filter(item => !seen.has(item.id) && seen.add(item.id))
-      .filter(item => (item.allDay ? item.end > now : item.start < end))
-      .sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start - b.start);
+    return zenRust("googleCalendarMergeEvents", {
+      lists,
+      nowMs: Date.now(),
+      endMs: end,
+    });
   }
 
   /**
@@ -205,13 +191,11 @@ export class nsZenGoogleCalendarIntegration extends nsZenGoogleIntegration {
       `https://clients6.google.com/calendar/v3/users/me/calendarList?${params}`,
       "calendars"
     );
-    const shown = items.filter(
-      calendar => calendar.selected && !calendar.hidden
-    );
+    const shown = zenRust("googleCalendarSelectCalendars", { items });
     if (!shown.length) {
       return [{ id: (await this.account()).email, primary: true }];
     }
-    return shown.sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
+    return shown;
   }
 
   /**

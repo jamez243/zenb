@@ -106,6 +106,14 @@ fn review_hint(path: &str) -> &'static str {
         " -> zen-core::urlbar"
     } else if path == "src/zen/kbs/ZenKeyboardShortcuts.sys.mjs" {
         " -> zen-core::kbs"
+    } else if path == "src/zen/migration/ZenMigrationUtils.sys.mjs" {
+        " -> zen-core::migration"
+    } else if path.starts_with("src/zen/integrations/providers/") {
+        " -> zen-core::integrations"
+    } else if path == "src/zen/library/ZenLibraryUtils.sys.mjs" {
+        " -> zen-core::library"
+    } else if path == "src/zen/little-window/ZenLittleWindow.sys.mjs" {
+        " -> zen-core::little_window"
     } else if path.starts_with("configs/dumps/") || path == "scripts/update_service_dumps.py" {
         " -> zen-dumps"
     } else if path == "locales/supported-languages" || path == "scripts/update_mac_localizations.py"

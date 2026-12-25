@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
@@ -34,23 +35,6 @@ XPCOMUtils.defineLazyPreferenceGetter(
   5
 );
 
-const kImportableSchemes = new Set(["http:", "https:", "file:", "ftp:"]);
-
-const kArcDefaultSpaceId = "thebrowser.company.defaultPersonalSpaceID";
-
-const kMaxTreeDepth = 32;
-// Range of the space intensity slider, keep in sync with theme-picker.inc.
-const kMinSpaceOpacity = AppConstants.platform === "macosx" ? 0.3 : 0.25;
-const kMaxSpaceOpacity = 0.8;
-// Arc grain styles mapped onto the theme picker's.
-const kArcTextures = {
-  grain: "grain",
-  sand: "sand",
-  denim: "denim",
-  tweed: "tweed",
-};
-const kMaxSpaceColors = 3;
-
 const kArcDefaultProfile = "Default";
 const kContainerColors = [
   "blue",
@@ -64,194 +48,15 @@ const kContainerColors = [
 ];
 
 /**
- * Arc stores Swift dictionaries as flat arrays alternating key and value, for
- * example `[id, item, id, item]` or `["pinned", containerId, "unpinned", id]`.
- *
- * @param {Array} list
- * @returns {Array<[*, *]>}
- */
-function pairs(list) {
-  const result = [];
-  if (!Array.isArray(list)) {
-    return result;
-  }
-  for (let i = 0; i + 1 < list.length; i += 2) {
-    result.push([list[i], list[i + 1]]);
-  }
-  return result;
-}
-
-/**
- * @param {string|URL} url
- * @returns {string|null} The normalized href, or null when the URL cannot be
- *   loaded as a pinned tab.
- */
-function normalizeUrl(url) {
-  if (URL.isInstance(url)) {
-    url = url.href;
-  }
-  if (typeof url !== "string") {
-    return null;
-  }
-  try {
-    const parsed = new URL(url.trim());
-    return kImportableSchemes.has(parsed.protocol) ? parsed.href : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The Chromium profile directory an Arc profile marker refers to. Arc writes
- * `{ default: {} }` for its main profile and
- * `{ custom: { _0: { directoryBasename } } }` for the others.
- *
- * @param {object} marker
- * @returns {string}
- */
-function arcProfileId(marker) {
-  const directory = marker?.custom?._0?.directoryBasename;
-  return typeof directory === "string" && directory
-    ? directory
-    : kArcDefaultProfile;
-}
-
-function arcSpaceTitle(space, index) {
-  if (typeof space.title === "string" && space.title.trim()) {
-    return space.title.trim();
-  }
-  return space.id === kArcDefaultSpaceId ? "Personal" : `Space ${index + 1}`;
-}
-
-function arcSpaceIcon(space) {
-  const iconType = space.customInfo?.iconType;
-  if (typeof iconType?.emoji_v2 === "string" && iconType.emoji_v2) {
-    return iconType.emoji_v2;
-  }
-  if (Number.isInteger(iconType?.emoji)) {
-    try {
-      return String.fromCodePoint(iconType.emoji);
-    } catch {}
-  }
-  return undefined;
-}
-
-/**
- * @param {object} color An Arc color.
- * @returns {number[]|null} 8-bit `[r, g, b]`, or null for a missing or fully
- *   transparent color.
- */
-function arcColor(color) {
-  if (!color || typeof color !== "object") {
-    return null;
-  }
-  const channels = [color.red, color.green, color.blue];
-  if (!channels.every(value => typeof value === "number")) {
-    return null;
-  }
-  if (typeof color.alpha === "number" && color.alpha <= 0) {
-    return null;
-  }
-  return channels.map(value =>
-    Math.round(Math.min(1, Math.max(0, value)) * 255)
-  );
-}
-
-/**
- * Reads an Arc space's window theme
- *
- * @param {object} space
- * @returns {{colors: number[][], intensity: number|null, noise: number|null, overlay: string|null}}
- *   Up to kMaxSpaceColors `[r, g, b]` colors in 0-255 plus Arc's intensity,
- *   noise factor and grain style when present.
- */
-function arcSpaceTheme(space) {
-  const result = { colors: [], intensity: null, noise: null, overlay: null };
-  const style =
-    space.customInfo?.windowTheme?.background?.single?._0?.style?.color?._0;
-  if (!style || typeof style !== "object") {
-    return result;
-  }
-  let candidates = [];
-  let modifiers;
-  if (style.blendedSingleColor) {
-    const info = style.blendedSingleColor._0;
-    candidates = [info?.color];
-    modifiers = info?.modifiers;
-  } else if (style.blendedGradient) {
-    const info = style.blendedGradient._0;
-    candidates = [...(info?.baseColors ?? []), ...(info?.overlayColors ?? [])];
-    modifiers = info?.modifiers;
-  } else {
-    const visit = (node, depth) => {
-      if (!node || typeof node !== "object" || depth > kMaxTreeDepth) {
-        return;
-      }
-      if ("red" in node && "green" in node && "blue" in node) {
-        candidates.push(node);
-        return;
-      }
-      for (const value of Array.isArray(node) ? node : Object.values(node)) {
-        visit(value, depth + 1);
-      }
-    };
-    visit(style, 0);
-  }
-  const seen = new Set();
-  for (const candidate of candidates) {
-    const color = arcColor(candidate);
-    const key = color?.join(",");
-    if (color && !seen.has(key) && result.colors.length < kMaxSpaceColors) {
-      seen.add(key);
-      result.colors.push(color);
-    }
-  }
-  if (typeof modifiers?.intensityFactor === "number") {
-    result.intensity = modifiers.intensityFactor;
-  }
-  if (typeof modifiers?.noiseFactor === "number") {
-    result.noise = modifiers.noiseFactor;
-  }
-  if (modifiers?.overlay in kArcTextures) {
-    result.overlay = modifiers.overlay;
-  }
-  return result;
-}
-
-function colorBrightness([r, g, b]) {
-  return Math.round((Math.max(r, g, b) / 255) * 100);
-}
-
-/**
  * @param {{colors: number[][], intensity: number|null, noise: number|null, overlay: string|null}} arcTheme
  *   The colors (first one primary) and modifiers read from Arc.
  * @returns {object} A Zen space theme, as nsZenThemePicker.getTheme builds it
  */
-function spaceThemeFromArc({ colors, intensity, noise, overlay }) {
-  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-  const lightness = colorBrightness(colors[0]);
-  return {
-    type: "gradient",
-    gradientColors: colors.map((c, index) => ({
-      c,
-      isCustom: false,
-      algorithm: "",
-      isPrimary: index === 0,
-      lightness,
-      type: "explicit-lightness",
-    })),
-    // Arc's intensity spans Zen's whole slider, both start at a 20% tint.
-    opacity:
-      intensity === null
-        ? 0.5
-        : kMinSpaceOpacity +
-          clamp(intensity, 0, 1) * (kMaxSpaceOpacity - kMinSpaceOpacity),
-    texture:
-      noise === null
-        ? 0
-        : Math.min(15 / 16, Math.round(clamp(noise, 0, 1) * 16) / 16),
-    textureType: kArcTextures[overlay] ?? kArcTextures.grain,
-  };
+function spaceThemeFromArc(arcTheme) {
+  return zenRust("migrationSpaceThemeFromArc", {
+    theme: arcTheme,
+    isMacos: AppConstants.platform === "macosx",
+  });
 }
 
 /**
@@ -295,102 +100,9 @@ class ZenMigrationUtilsClass {
    *   renamed in Arc are flagged with `renamed`.
    */
   parseArcSidebar(sidebar) {
-    const plan = { favorites: [], spaces: [] };
-    const containers = sidebar?.sidebar?.containers;
-    if (!Array.isArray(containers)) {
-      return plan;
-    }
-    for (const [kind, container] of pairs(containers)) {
-      if (
-        !kind?.global ||
-        !container ||
-        typeof container !== "object" ||
-        !Array.isArray(container.items)
-      ) {
-        continue;
-      }
-      const items = new Map();
-      for (const [, item] of pairs(container.items)) {
-        if (item && typeof item === "object" && typeof item.id === "string") {
-          items.set(item.id, item);
-        }
-      }
-      const childrenOf = parentId => {
-        const parent = items.get(parentId);
-        let children = parent?.childrenIds
-          ?.map(id => items.get(id))
-          .filter(Boolean);
-        if (!children?.length) {
-          children = [...items.values()].filter(
-            item => item.parentID === parentId
-          );
-        }
-        return children;
-      };
-      const convert = (parentId, depth) => {
-        const result = [];
-        if (depth > kMaxTreeDepth) {
-          return result;
-        }
-        for (const item of childrenOf(parentId)) {
-          const data = item.data ?? {};
-          if (data.tab) {
-            const url = normalizeUrl(data.tab.savedURL);
-            if (url) {
-              const entry = {
-                type: "tab",
-                url,
-                title: item.title || data.tab.savedTitle || "",
-              };
-              if (item.title && item.title !== data.tab.savedTitle) {
-                entry.renamed = true;
-              }
-              result.push(entry);
-            }
-          } else if (data.list) {
-            const folderItems = convert(item.id, depth + 1);
-            if (folderItems.length) {
-              result.push({
-                type: "folder",
-                title: item.title || "",
-                items: folderItems,
-              });
-            }
-          } else if (data.splitView) {
-            result.push(...convert(item.id, depth + 1));
-          }
-        }
-        return result;
-      };
-      for (const [marker, containerId] of pairs(
-        container.topAppsContainerIDs
-      )) {
-        if (typeof containerId === "string") {
-          const profile = arcProfileId(marker);
-          for (const favorite of this.#flattenTabs(convert(containerId, 0))) {
-            plan.favorites.push({ ...favorite, profile });
-          }
-        }
-      }
-      for (const [, space] of pairs(container.spaces)) {
-        if (!space || typeof space !== "object") {
-          continue;
-        }
-        const pinnedId = pairs(space.containerIDs).find(
-          // eslint-disable-next-line no-shadow
-          ([kind]) => kind === "pinned"
-        )?.[1];
-        plan.spaces.push({
-          id: space.id,
-          profile: arcProfileId(space.profile),
-          title: arcSpaceTitle(space, plan.spaces.length),
-          icon: arcSpaceIcon(space),
-          theme: arcSpaceTheme(space),
-          items: typeof pinnedId === "string" ? convert(pinnedId, 0) : [],
-        });
-      }
-    }
-    return plan;
+    return zenRust("migrationParseArcSidebar", {
+      sidebar: sidebar ?? null,
+    });
   }
 
   /**
@@ -404,12 +116,10 @@ class ZenMigrationUtilsClass {
     if (!profileId) {
       return plan;
     }
-    const ofProfile = entry =>
-      (entry.profile ?? kArcDefaultProfile) === profileId;
-    return {
-      favorites: plan.favorites.filter(ofProfile),
-      spaces: plan.spaces.filter(ofProfile),
-    };
+    return zenRust("migrationFilterArcPlan", {
+      plan,
+      profileId,
+    });
   }
 
   /**
@@ -527,44 +237,14 @@ class ZenMigrationUtilsClass {
    * @returns {object[]}
    */
   bookmarkTreeToItems(children) {
-    const result = [];
-    for (const child of Array.isArray(children) ? children : []) {
-      if (child?.type !== lazy.PlacesUtils.bookmarks.TYPE_FOLDER) {
-        continue;
-      }
-      const items = this.#bookmarkChildrenToItems(child.children, 0);
-      if (items.length) {
-        result.push({ type: "folder", title: child.title || "", items });
-      }
+    if (!Array.isArray(children)) {
+      return [];
     }
-    return result;
-  }
-
-  #bookmarkChildrenToItems(children, depth) {
-    const result = [];
-    if (depth > kMaxTreeDepth) {
-      return result;
-    }
-    for (const child of Array.isArray(children) ? children : []) {
-      if (!child) {
-        continue;
-      }
-      if (child.type === lazy.PlacesUtils.bookmarks.TYPE_FOLDER) {
-        const items = this.#bookmarkChildrenToItems(child.children, depth + 1);
-        if (items.length) {
-          result.push({ type: "folder", title: child.title || "", items });
-        }
-      } else if (
-        child.type === undefined ||
-        child.type === lazy.PlacesUtils.bookmarks.TYPE_BOOKMARK
-      ) {
-        const url = normalizeUrl(child.url);
-        if (url) {
-          result.push({ type: "tab", url, title: child.title || "" });
-        }
-      }
-    }
-    return result;
+    return zenRust("migrationBookmarkTreeToItems", {
+      children,
+      typeFolder: lazy.PlacesUtils.bookmarks.TYPE_FOLDER,
+      typeBookmark: lazy.PlacesUtils.bookmarks.TYPE_BOOKMARK,
+    });
   }
 
   /**
@@ -588,12 +268,6 @@ class ZenMigrationUtilsClass {
     const uuid = workspaceId ?? win.gZenWorkspaces.activeWorkspace;
     const budget = maxTabs > 0 ? { remaining: maxTabs } : null;
     this.#applyItems(win, items, uuid, null, 0, { budget });
-  }
-
-  #flattenTabs(items) {
-    return items.flatMap(item =>
-      item.type === "folder" ? this.#flattenTabs(item.items) : [item]
-    );
   }
 
   // Finds or creates the Zen space an Arc space maps to and resolves to its
