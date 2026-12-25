@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zen_core::gradient::{GradientColor, GradientContext};
 use zen_core::kbs::KeyBinding;
+use zen_core::little_window::{LittleWindowPosition, LittleWindowPositionInput};
 use zen_core::live_folders::{GithubOptionsInput, GithubQueryInput, RssItemCandidate};
 use zen_core::mods::ModStylesheetEntry;
 use zen_core::share::ShareCachePruneInput;
@@ -375,6 +376,154 @@ enum Request {
     GithubParseIssuePath {
         pathname: String,
     },
+    MigrationParseArcSidebar {
+        sidebar: Value,
+    },
+    MigrationFilterArcPlan {
+        plan: Value,
+        profile_id: String,
+    },
+    MigrationSpaceThemeFromArc {
+        theme: Value,
+        is_macos: bool,
+    },
+    MigrationBookmarkTreeToItems {
+        children: Value,
+        type_folder: i64,
+        type_bookmark: i64,
+    },
+    GoogleSapisidAuth {
+        ts_ms: i64,
+        origin: String,
+        #[serde(default)]
+        sapisid: Option<String>,
+        #[serde(default)]
+        sapisid_1p: Option<String>,
+        #[serde(default)]
+        sapisid_3p: Option<String>,
+    },
+    GoogleCalendarUsableKey {
+        key: String,
+    },
+    GoogleCalendarSelectCalendars {
+        items: Vec<Value>,
+        #[serde(default)]
+        fallback_email: Option<String>,
+    },
+    GoogleCalendarMergeEvents {
+        lists: Vec<Vec<Value>>,
+        now_ms: f64,
+        end_ms: f64,
+    },
+    CalendarIsWebUrl {
+        url: String,
+    },
+    CalendarFindAccountEmail {
+        html: String,
+    },
+    CalendarParseEvents {
+        payload: Value,
+        #[serde(default)]
+        local_times: BTreeMap<String, f64>,
+    },
+    GoogleIntegrationScope {
+        app: String,
+        file_path: String,
+        query: String,
+    },
+    GmailMessageId {
+        href: String,
+    },
+    GmailParseInboxFeed {
+        xml: String,
+    },
+    GithubParsePullUrl {
+        file_path: String,
+    },
+    GithubAuthorName {
+        #[serde(default)]
+        login: Option<String>,
+    },
+    GithubPullItem {
+        pr: Value,
+    },
+    FigmaParseRecentFiles {
+        json: Value,
+    },
+    NotionWorkspacesOf {
+        json: Value,
+    },
+    NotionParseRecentPages {
+        json: Value,
+    },
+    NotionItemUrl {
+        origin: String,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    LibraryExtensionOf {
+        #[serde(default)]
+        file_name: Option<String>,
+    },
+    LibraryMediaKindOf {
+        content_type: String,
+        extension: String,
+    },
+    LibraryFileGroupOf {
+        content_type: String,
+        extension: String,
+    },
+    LibraryCanDrawThumbnail {
+        content_type: String,
+    },
+    LibraryBlockedL10nId {
+        #[serde(default)]
+        verdict: Option<String>,
+        uncommon: String,
+        insecure: String,
+        unwanted: String,
+    },
+    LibraryCanRetryDownload {
+        stopped: bool,
+        succeeded: bool,
+        blocked: bool,
+        canceled: bool,
+        has_error: bool,
+    },
+    LibraryFormatTransferText {
+        current: String,
+        current_unit: String,
+        #[serde(default)]
+        total_value: Option<String>,
+        #[serde(default)]
+        total_unit: Option<String>,
+        has_progress: bool,
+        #[serde(default)]
+        rate: String,
+        #[serde(default)]
+        time_left: String,
+    },
+    LittleWindowSize {
+        #[serde(default)]
+        stored_width: Option<String>,
+        #[serde(default)]
+        stored_height: Option<String>,
+        #[serde(default)]
+        avail_width: Option<f64>,
+        #[serde(default)]
+        avail_height: Option<f64>,
+    },
+    LittleWindowPosition {
+        input: LittleWindowPositionInput,
+    },
+    LittleWindowFeatures {
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        position: Option<LittleWindowPosition>,
+    },
 }
 
 fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'static str> {
@@ -713,6 +862,178 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
         Request::GithubParseIssuePath { pathname } => {
             json!(zen_core::live_folders::github_parse_issue_path(&pathname))
         }
+        Request::MigrationParseArcSidebar { sidebar } => {
+            zen_core::migration::parse_arc_sidebar(&sidebar)
+        }
+        Request::MigrationFilterArcPlan { plan, profile_id } => {
+            zen_core::migration::filter_arc_plan(&plan, &profile_id)
+        }
+        Request::MigrationSpaceThemeFromArc { theme, is_macos } => {
+            zen_core::migration::space_theme_from_arc(&theme, is_macos)
+        }
+        Request::MigrationBookmarkTreeToItems {
+            children,
+            type_folder,
+            type_bookmark,
+        } => zen_core::migration::bookmark_tree_to_items(&children, type_folder, type_bookmark),
+        Request::GoogleSapisidAuth {
+            ts_ms,
+            origin,
+            sapisid,
+            sapisid_1p,
+            sapisid_3p,
+        } => json!(zen_core::integrations::google_sapisid_auth(
+            ts_ms,
+            &origin,
+            sapisid.as_deref(),
+            sapisid_1p.as_deref(),
+            sapisid_3p.as_deref()
+        )),
+        Request::GoogleCalendarUsableKey { key } => {
+            json!(zen_core::integrations::google_calendar_usable_key(&key))
+        }
+        Request::GoogleCalendarSelectCalendars {
+            items,
+            fallback_email,
+        } => json!(zen_core::integrations::google_calendar_select_calendars(
+            &items,
+            fallback_email.as_deref()
+        )),
+        Request::GoogleCalendarMergeEvents {
+            lists,
+            now_ms,
+            end_ms,
+        } => json!(zen_core::integrations::google_calendar_merge_events(
+            &lists, now_ms, end_ms
+        )),
+        Request::CalendarIsWebUrl { url } => {
+            json!(zen_core::integrations::calendar_is_web_url(&url))
+        }
+        Request::CalendarFindAccountEmail { html } => {
+            json!(zen_core::integrations::calendar_find_account_email(&html))
+        }
+        Request::CalendarParseEvents {
+            payload,
+            local_times,
+        } => json!(zen_core::integrations::calendar_parse_events(
+            &payload,
+            &local_times
+        )),
+        Request::GoogleIntegrationScope {
+            app,
+            file_path,
+            query,
+        } => json!(zen_core::integrations::google_integration_scope(
+            &app, &file_path, &query
+        )),
+        Request::GmailMessageId { href } => {
+            json!(zen_core::integrations::gmail_message_id_of(&href))
+        }
+        Request::GmailParseInboxFeed { xml } => {
+            json!(zen_core::integrations::gmail_parse_inbox_feed(&xml))
+        }
+        Request::GithubParsePullUrl { file_path } => {
+            json!(zen_core::integrations::github_parse_pull_url(&file_path))
+        }
+        Request::GithubAuthorName { login } => {
+            json!(zen_core::integrations::github_author_name(login.as_deref()))
+        }
+        Request::GithubPullItem { pr } => zen_core::integrations::github_pull_item(&pr),
+        Request::FigmaParseRecentFiles { json } => {
+            json!(zen_core::integrations::figma_parse_recent_files(&json))
+        }
+        Request::NotionWorkspacesOf { json } => {
+            json!(zen_core::integrations::notion_workspaces_of(&json))
+        }
+        Request::NotionParseRecentPages { json } => {
+            json!(zen_core::integrations::notion_parse_recent_pages(&json))
+        }
+        Request::NotionItemUrl { origin, id, title } => {
+            json!(zen_core::integrations::notion_item_url(
+                &origin,
+                id.as_deref(),
+                title.as_deref()
+            ))
+        }
+        Request::LibraryExtensionOf { file_name } => {
+            json!(zen_core::library::extension_of(file_name.as_deref()))
+        }
+        Request::LibraryMediaKindOf {
+            content_type,
+            extension,
+        } => json!(zen_core::library::media_kind_of(&content_type, &extension)),
+        Request::LibraryFileGroupOf {
+            content_type,
+            extension,
+        } => json!(zen_core::library::file_group_of(&content_type, &extension)),
+        Request::LibraryCanDrawThumbnail { content_type } => {
+            json!(zen_core::library::can_draw_thumbnail(&content_type))
+        }
+        Request::LibraryBlockedL10nId {
+            verdict,
+            uncommon,
+            insecure,
+            unwanted,
+        } => json!(zen_core::library::download_blocked_l10n_id(
+            verdict.as_deref(),
+            &uncommon,
+            &insecure,
+            &unwanted
+        )),
+        Request::LibraryCanRetryDownload {
+            stopped,
+            succeeded,
+            blocked,
+            canceled,
+            has_error,
+        } => json!(zen_core::library::can_retry_download(
+            stopped, succeeded, blocked, canceled, has_error
+        )),
+        Request::LibraryFormatTransferText {
+            current,
+            current_unit,
+            total_value,
+            total_unit,
+            has_progress,
+            rate,
+            time_left,
+        } => {
+            let total = match (total_value.as_deref(), total_unit.as_deref()) {
+                (Some(v), Some(u)) => Some((v, u)),
+                _ => None,
+            };
+            json!(zen_core::library::format_transfer_text(
+                &current,
+                &current_unit,
+                total,
+                has_progress,
+                &rate,
+                &time_left
+            ))
+        }
+        Request::LittleWindowSize {
+            stored_width,
+            stored_height,
+            avail_width,
+            avail_height,
+        } => json!(zen_core::little_window::little_window_size(
+            stored_width.as_deref(),
+            stored_height.as_deref(),
+            avail_width,
+            avail_height
+        )),
+        Request::LittleWindowPosition { input } => {
+            json!(zen_core::little_window::little_window_position(&input))
+        }
+        Request::LittleWindowFeatures {
+            width,
+            height,
+            position,
+        } => json!(zen_core::little_window::little_window_features(
+            width,
+            height,
+            position.as_ref()
+        )),
     })
 }
 

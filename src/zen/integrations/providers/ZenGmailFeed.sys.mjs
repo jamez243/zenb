@@ -2,9 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-function textOf(parent, name) {
-  return parent.getElementsByTagNameNS("*", name)[0]?.textContent.trim() ?? "";
-}
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 /**
  * The conversation id in an entry's link.
@@ -13,7 +11,9 @@ function textOf(parent, name) {
  * @returns {string}
  */
 export function messageIdOf(href) {
-  return /[?&]message_id=([^&#]+)/.exec(href)?.[1] ?? "";
+  return zenRust("gmailMessageId", {
+    href: typeof href === "string" ? href : "",
+  });
 }
 
 /**
@@ -22,27 +22,7 @@ export function messageIdOf(href) {
  *   and its unread messages, newest first, or null when this is not a feed.
  */
 export function parseInboxFeed(xml) {
-  const doc = new DOMParser().parseFromString(xml, "text/xml");
-  const feed = doc.documentElement;
-  if (feed.localName !== "feed") {
-    return null;
-  }
-  const email = /\bfor\s+(\S+@\S+)/.exec(textOf(feed, "title"))?.[1] ?? null;
-  const messages = [];
-  for (const entry of feed.getElementsByTagNameNS("*", "entry")) {
-    const author = entry.getElementsByTagNameNS("*", "author")[0];
-    const href =
-      entry.getElementsByTagNameNS("*", "link")[0]?.getAttribute("href") ?? "";
-    messages.push({
-      id: messageIdOf(href),
-      title: textOf(entry, "title"),
-      snippet: textOf(entry, "summary"),
-      sender: author ? textOf(author, "name") : "",
-      senderEmail: author ? textOf(author, "email") : "",
-      time:
-        Date.parse(textOf(entry, "modified") || textOf(entry, "issued")) || 0,
-    });
-  }
-  messages.sort((a, b) => b.time - a.time);
-  return { email, messages };
+  return zenRust("gmailParseInboxFeed", {
+    xml: typeof xml === "string" ? xml : "",
+  });
 }

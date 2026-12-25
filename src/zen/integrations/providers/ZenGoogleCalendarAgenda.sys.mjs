@@ -2,9 +2,29 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 export function isWebUrl(url) {
-  const protocol = URL.parse(url)?.protocol;
-  return protocol === "https:" || protocol === "http:";
+  return typeof url === "string" && zenRust("calendarIsWebUrl", { url });
+}
+
+function collectLocalTime(part, localTimes) {
+  if (typeof part?.dateTime === "string" && part.dateTime) {
+    if (!/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(part.dateTime.trim())) {
+      const ms = new Date(part.dateTime).getTime();
+      if (Number.isFinite(ms)) {
+        localTimes[part.dateTime] = ms;
+      }
+    }
+    return;
+  }
+  if (typeof part?.date === "string" && part.date) {
+    const key = `${part.date}T00:00:00`;
+    const ms = new Date(key).getTime();
+    if (Number.isFinite(ms)) {
+      localTimes[key] = ms;
+    }
+  }
 }
 
 /**
@@ -15,43 +35,15 @@ export function isWebUrl(url) {
  * @returns {object[]} Items sorted all-day first, then by start.
  */
 export function parseEvents(payload) {
-  const items = [];
+  const localTimes = {};
   for (const event of payload?.items || []) {
-    if (event.status === "cancelled") {
-      continue;
-    }
-    const title = (event.summary || "").replace(/\s+/g, " ").trim();
-    if (!title) {
-      continue;
-    }
-    const allDay = !!event.start?.date && !event.start?.dateTime;
-    const at = part =>
-      part?.dateTime
-        ? new Date(part.dateTime).getTime()
-        : new Date(`${part.date}T00:00:00`).getTime();
-    const video =
-      event.hangoutLink ||
-      event.conferenceData?.entryPoints?.find(
-        point => point.entryPointType === "video"
-      )?.uri ||
-      "";
-    const meetUrl = isWebUrl(video) ? video : "";
-    items.push({
-      id: event.id,
-      title,
-      allDay,
-      start: at(event.start),
-      end: at(event.end),
-      htmlLink: event.htmlLink || "",
-      meetUrl,
-      location: (event.location || "").replace(/\s+/g, " ").trim(),
-      color: "",
-    });
+    collectLocalTime(event?.start, localTimes);
+    collectLocalTime(event?.end, localTimes);
   }
-  items.sort(
-    (a, b) => Number(b.allDay) - Number(a.allDay) || a.start - b.start
-  );
-  return items;
+  return zenRust("calendarParseEvents", {
+    payload: payload ?? {},
+    localTimes,
+  });
 }
 
 /**
@@ -61,14 +53,7 @@ export function parseEvents(payload) {
  * @returns {string} The address, or "" when none was found.
  */
 export function findAccountEmail(html) {
-  const menu = /aria-label="[^"]*\(([^)"@\s]+@[^)"\s]+)\)/.exec(html);
-  if (menu) {
-    return menu[1];
-  }
-  const candidates = html.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) || [];
-  return (
-    candidates.find(
-      email => !/(?:gstatic|googleusercontent|schema|w3)\./i.test(email)
-    ) || ""
-  );
+  return zenRust("calendarFindAccountEmail", {
+    html: typeof html === "string" ? html : "",
+  });
 }

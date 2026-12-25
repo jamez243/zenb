@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -28,36 +30,6 @@ ChromeUtils.defineLazyGetter(
   () => new Services.intl.NumberFormat()
 );
 
-// What a file holds
-
-/**
- * Groups the browser cannot name on its own. Pictures, video and sound come
- * from the content type instead, so they are not listed here.
- */
-const GROUP_EXTENSIONS = {
-  documents:
-    "pdf doc docx xls xlsx ppt pptx txt md rtf odt ods odp csv epub pages numbers key",
-  archives: "zip rar 7z tar gz bz2 xz tgz zst",
-  apps: "dmg pkg exe msi app deb rpm appimage apk jar",
-};
-
-/**
- * The few the browser has no type for, or types differently from how these
- * lists read them. Matroska is unknown to it, and Ogg is reported as a
- * container rather than as sound.
- */
-const EXTRA_KINDS = new Map([
-  ["mkv", "video"],
-  ["ogg", "audio"],
-]);
-
-const GROUP_BY_EXTENSION = new Map();
-for (const [group, extensions] of Object.entries(GROUP_EXTENSIONS)) {
-  for (const extension of extensions.split(" ")) {
-    GROUP_BY_EXTENSION.set(extension, group);
-  }
-}
-
 // The library shows a space by building copies of its real tabs and folders,
 // which fire the same events the real ones do.
 export const LIBRARY_COPY_ATTRIBUTE = "zen-library-copy";
@@ -80,7 +52,9 @@ export const FILE_GROUPS = [
   "images",
   "video",
   "audio",
-  ...Object.keys(GROUP_EXTENSIONS),
+  "documents",
+  "archives",
+  "apps",
 ];
 
 /**
@@ -96,28 +70,14 @@ export const MEDIA_EXTENSIONS = [
       3gp 3g2 ogv mts m2ts`.split(/\s+/),
 ];
 
-const NOT_DRAWN = new Set([
-  "image/svg+xml",
-  "image/heic",
-  "image/heic-sequence",
-  "image/heif",
-  "image/heif-sequence",
-  "image/jxl",
-  "image/tiff",
-  "image/x-canon-cr2",
-  "image/x-nikon-nef",
-  "image/x-sony-arw",
-  "image/x-adobe-dng",
-]);
-
 /**
  * @param {string} fileName - A file's name, with or without its path
  * @returns {string} Its extension, lowercased, or "" when it has none
  */
 export function extensionOf(fileName) {
-  const name = fileName?.split(/[/\\]/).pop() ?? "";
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  return zenRust("libraryExtensionOf", {
+    fileName: typeof fileName === "string" ? fileName : null,
+  });
 }
 
 const TYPE_BY_EXTENSION = new Map();
@@ -150,13 +110,10 @@ export function contentTypeOf(fileName) {
  *   that is none of those
  */
 export function mediaKindOf(fileName) {
-  const type = contentTypeOf(fileName);
-  for (const kind of ["image", "video", "audio"]) {
-    if (type.startsWith(`${kind}/`)) {
-      return kind;
-    }
-  }
-  return EXTRA_KINDS.get(extensionOf(fileName)) ?? null;
+  return zenRust("libraryMediaKindOf", {
+    contentType: contentTypeOf(fileName),
+    extension: extensionOf(fileName),
+  });
 }
 
 /**
@@ -164,11 +121,10 @@ export function mediaKindOf(fileName) {
  * @returns {string|null} The group it belongs to, of {@link FILE_GROUPS}
  */
 export function fileGroupOf(fileName) {
-  const kind = mediaKindOf(fileName);
-  if (kind) {
-    return kind === "image" ? "images" : kind;
-  }
-  return GROUP_BY_EXTENSION.get(extensionOf(fileName)) ?? null;
+  return zenRust("libraryFileGroupOf", {
+    contentType: contentTypeOf(fileName),
+    extension: extensionOf(fileName),
+  });
 }
 
 /**
@@ -176,8 +132,9 @@ export function fileGroupOf(fileName) {
  * @returns {boolean} Whether the file itself can stand in for its icon
  */
 export function canDrawThumbnail(fileName) {
-  const type = contentTypeOf(fileName);
-  return type.startsWith("image/") && !NOT_DRAWN.has(type);
+  return zenRust("libraryCanDrawThumbnail", {
+    contentType: contentTypeOf(fileName),
+  });
 }
 
 /**
@@ -187,16 +144,14 @@ export function canDrawThumbnail(fileName) {
  * @returns {string} What to say about it
  */
 export function blockedText(download) {
-  switch (download.error?.reputationCheckVerdict) {
-    case lazy.Downloads.Error.BLOCK_VERDICT_UNCOMMON:
-      return downloadString("downloads-blocked-uncommon");
-    case lazy.Downloads.Error.BLOCK_VERDICT_INSECURE:
-      return downloadString("downloads-blocked-potentially-insecure");
-    case lazy.Downloads.Error.BLOCK_VERDICT_POTENTIALLY_UNWANTED:
-      return downloadString("downloads-blocked-potentially-unwanted");
-    default:
-      return downloadString("downloads-blocked-malware");
-  }
+  return downloadString(
+    zenRust("libraryBlockedL10nId", {
+      verdict: download.error?.reputationCheckVerdict ?? null,
+      uncommon: lazy.Downloads.Error.BLOCK_VERDICT_UNCOMMON,
+      insecure: lazy.Downloads.Error.BLOCK_VERDICT_INSECURE,
+      unwanted: lazy.Downloads.Error.BLOCK_VERDICT_POTENTIALLY_UNWANTED,
+    })
+  );
 }
 
 /**
@@ -237,12 +192,13 @@ export function isBlocked(download) {
  * @returns {boolean} Whether there is anything to try again
  */
 export function canRetry(download) {
-  return (
-    download.stopped &&
-    !download.succeeded &&
-    !isBlocked(download) &&
-    (download.canceled || !!download.error)
-  );
+  return zenRust("libraryCanRetryDownload", {
+    stopped: !!download.stopped,
+    succeeded: !!download.succeeded,
+    blocked: isBlocked(download),
+    canceled: !!download.canceled,
+    hasError: !!download.error,
+  });
 }
 
 /**
@@ -358,15 +314,24 @@ export function transferText(download, { speed = false } = {}) {
   );
   const rate = speed ? speedText(download) : "";
   if (!download.hasProgress) {
-    return [`${current} ${currentUnit}`, rate].filter(Boolean).join(" · ");
+    return zenRust("libraryFormatTransferText", {
+      current: String(current),
+      currentUnit: String(currentUnit),
+      hasProgress: false,
+      rate,
+      timeLeft: "",
+    });
   }
   const [total, totalUnit] = lazy.DownloadUtils.convertByteUnits(
     download.totalBytes
   );
-  const transfer =
-    currentUnit === totalUnit
-      ? `${current}/${total} ${totalUnit}`
-      : `${current} ${currentUnit}/${total} ${totalUnit}`;
-  const left = timeLeftText(download);
-  return [transfer, rate, left].filter(Boolean).join(" · ");
+  return zenRust("libraryFormatTransferText", {
+    current: String(current),
+    currentUnit: String(currentUnit),
+    totalValue: String(total),
+    totalUnit: String(totalUnit),
+    hasProgress: true,
+    rate,
+    timeLeft: timeLeftText(download),
+  });
 }

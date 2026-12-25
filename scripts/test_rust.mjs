@@ -226,6 +226,23 @@ const stubs = new Map([
      export class nsZenMultiWindowFeature {}
      export class nsZenPreloadedFeature {}`,
   ],
+  [
+    "resource:///modules/zen/integrations/ZenIntegration.sys.mjs",
+    `export class ZenIntegrationError extends Error {
+       constructor(code, message = code) { super(message); this.code = code; }
+     }
+     export class nsZenIntegration {
+       constructor({ manager, contextKey, userContextId = 0, uri = null, config = {} } = {}) {
+         this.manager = manager;
+         this.contextKey = contextKey;
+         this.userContextId = userContextId;
+         this.uri = uri;
+         this.config = config;
+       }
+       get scope() { return this.constructor.scope(this.uri); }
+       static scope() { return ""; }
+     }`,
+  ],
 ]);
 registerHooks({
   resolve(name, context, next) {
@@ -239,6 +256,17 @@ registerHooks({
       return next(
         new URL("../src/zen/spaces/ZenGradientGenerator.mjs", import.meta.url)
           .href,
+        context
+      );
+    }
+    if (
+      name === "resource:///modules/zen/integrations/GoogleIntegration.sys.mjs"
+    ) {
+      return next(
+        new URL(
+          "../src/zen/integrations/providers/GoogleIntegration.sys.mjs",
+          import.meta.url
+        ).href,
         context
       );
     }
@@ -292,6 +320,60 @@ const { nsGithubLiveFolderProvider } =
   await import("../src/zen/live-folders/providers/GithubLiveFolder.sys.mjs");
 const { default: checkForUpdates } =
   await import("../src/zen/common/modules/ZenUpdates.mjs");
+const { ZenMigrationUtils } =
+  await import("../src/zen/migration/ZenMigrationUtils.sys.mjs");
+const calendarAgendaModule =
+  await import("../src/zen/integrations/providers/ZenGoogleCalendarAgenda.sys.mjs");
+const gmailFeedModule =
+  await import("../src/zen/integrations/providers/ZenGmailFeed.sys.mjs");
+const githubPullsModule =
+  await import("../src/zen/integrations/providers/ZenGithubPulls.sys.mjs");
+const figmaApiModule =
+  await import("../src/zen/integrations/providers/ZenFigmaApi.sys.mjs");
+const notionApiModule =
+  await import("../src/zen/integrations/providers/ZenNotionApi.sys.mjs");
+const { nsZenNotionIntegration } =
+  await import("../src/zen/integrations/providers/NotionIntegration.sys.mjs");
+const { nsZenGoogleIntegration } =
+  await import("../src/zen/integrations/providers/GoogleIntegration.sys.mjs");
+const { nsZenGoogleCalendarIntegration } =
+  await import("../src/zen/integrations/providers/GoogleCalendarIntegration.sys.mjs");
+const libraryUtilsModule =
+  await import("../src/zen/library/ZenLibraryUtils.sys.mjs");
+const { ZenLittleWindow } =
+  await import("../src/zen/little-window/ZenLittleWindow.sys.mjs");
+modules.set("resource:///modules/zen/ZenMigrationUtils.sys.mjs", {
+  ZenMigrationUtils,
+});
+modules.set("moz-src:///browser/components/migration/MigratorBase.sys.mjs", {
+  MigratorBase: { needsFolderSelectionToReadData: () => false },
+});
+modules.set("resource:///modules/zen/ZenProfileMigrators.sys.mjs", {
+  ArcProfileMigrator: {},
+});
+modules.set("resource://gre/modules/PlacesUtils.sys.mjs", {
+  PlacesUtils: { bookmarks: { TYPE_BOOKMARK: 1, TYPE_FOLDER: 2 } },
+});
+modules.set(
+  "resource:///modules/zen/integrations/ZenGoogleCalendarAgenda.sys.mjs",
+  calendarAgendaModule
+);
+modules.set(
+  "resource:///modules/zen/integrations/ZenGmailFeed.sys.mjs",
+  gmailFeedModule
+);
+modules.set(
+  "resource:///modules/zen/integrations/ZenGithubPulls.sys.mjs",
+  githubPullsModule
+);
+modules.set(
+  "resource:///modules/zen/integrations/ZenFigmaApi.sys.mjs",
+  figmaApiModule
+);
+modules.set(
+  "resource:///modules/zen/integrations/ZenNotionApi.sys.mjs",
+  notionApiModule
+);
 
 test("first-match routing matches upstream fixtures, lookbehind regex, and lone surrogates", () => {
   const cases = JSON.parse(read("../rust/zen-routing/tests/fixtures.json"));
@@ -1490,4 +1572,707 @@ test("spaces sync Wave 4 builtin IDs, tab identity, and childSequence cycle guar
     }),
     ["t1", "f1"]
   );
+});
+
+// Helper to run only selected pure add_task functions from an unmodified mochitest file.
+async function runPureTasks(t, files, taskNames, extraGlobals = {}) {
+  const tasks = [];
+  const context = createContext({
+    ChromeUtils,
+    URL,
+    Date,
+    Services: globalThis.Services,
+    add_setup() {},
+    add_task: fn => tasks.push(fn),
+    registerCleanupFunction() {},
+    info: message => t.diagnostic(message),
+    ok: assert.ok,
+    is: assert.strictEqual,
+    Assert: {
+      ...assert,
+      equal: (a, b, msg) => assert.strictEqual(a, b, msg),
+      strictEqual: (a, b, msg) => assert.strictEqual(a, b, msg),
+      deepEqual: (a, b, msg) =>
+        assert.deepEqual(structuredClone(a), structuredClone(b), msg),
+      ok: assert.ok,
+    },
+    ...extraGlobals,
+  });
+  for (const file of files) {
+    runInContext(read(file), context, { filename: file });
+  }
+  const wanted = new Set(taskNames);
+  const selected = tasks.filter(fn => wanted.has(fn.name));
+  assert.equal(
+    selected.length,
+    taskNames.length,
+    `found all tasks in ${files}`
+  );
+  for (const task of selected) {
+    await t.test(task.name, task);
+  }
+}
+
+test("migration / pure Arc sidebar and bookmark tests", async t => {
+  await runPureTasks(
+    t,
+    [
+      "../src/zen/tests/migration/head.js",
+      "../src/zen/tests/migration/browser_arc_sidebar.js",
+    ],
+    [
+      "test_parse_arc_sidebar",
+      "test_filter_arc_plan",
+      "test_parse_arc_sidebar_little_arc_windows",
+      "test_parse_arc_single_color_theme",
+      "test_parse_arc_sidebar_garbage",
+    ]
+  );
+  await runPureTasks(
+    t,
+    [
+      "../src/zen/tests/migration/head.js",
+      "../src/zen/tests/migration/browser_bookmark_folders.js",
+    ],
+    ["test_bookmark_tree_to_items"],
+    { PlacesUtils: { bookmarks: { TYPE_BOOKMARK: 1, TYPE_FOLDER: 2 } } }
+  );
+});
+
+test("migration / spaceThemeFromArc, URL normalization, renamed tabs, and depth cap", () => {
+  for (const isMacos of [true, false]) {
+    const minOpacity = isMacos ? 0.3 : 0.25;
+    const tNull = zenRust("migrationSpaceThemeFromArc", {
+      theme: {
+        colors: [[51, 102, 153]],
+        intensity: null,
+        noise: null,
+        overlay: null,
+      },
+      isMacos,
+    });
+    assert.equal(tNull.opacity, 0.5);
+    assert.equal(tNull.texture, 0);
+    assert.equal(tNull.textureType, "grain");
+    assert.equal(tNull.gradientColors[0].lightness, 60);
+    assert.equal(tNull.gradientColors[0].isPrimary, true);
+
+    const tClamped = zenRust("migrationSpaceThemeFromArc", {
+      theme: {
+        colors: [
+          [255, 0, 0],
+          [0, 255, 0],
+        ],
+        intensity: 5,
+        noise: 2,
+        overlay: "unknown",
+      },
+      isMacos,
+    });
+    assert.equal(tClamped.opacity, minOpacity + 1 * (0.8 - minOpacity));
+    assert.equal(tClamped.texture, 15 / 16);
+    assert.equal(tClamped.textureType, "grain");
+    assert.equal(tClamped.gradientColors[1].isPrimary, false);
+
+    for (const overlay of ["grain", "sand", "denim", "tweed"]) {
+      assert.equal(
+        zenRust("migrationSpaceThemeFromArc", {
+          theme: {
+            colors: [[0, 0, 0]],
+            intensity: 0,
+            noise: 0,
+            overlay,
+          },
+          isMacos,
+        }).textureType,
+        overlay
+      );
+    }
+  }
+
+  // Verify URL normalization parity with JS `new URL(...)`.
+  for (const raw of [
+    "https://EXAMPLE.COM:443/a/../b?x=1#h",
+    "http://example.com:80",
+    "ftp://example.com:21/dir/",
+    "https://[::1]:8443/test",
+    "file:///tmp/a/../b.html",
+    "arc://welcome",
+    "javascript:alert(1)",
+    "data:text/plain,hi",
+    "about:blank",
+  ]) {
+    let expected = null;
+    try {
+      const parsed = new URL(raw.trim());
+      if (["http:", "https:", "ftp:", "file:"].includes(parsed.protocol)) {
+        expected = parsed.href;
+      }
+    } catch {}
+    const out = ZenMigrationUtils.bookmarkTreeToItems([
+      { type: 2, title: "F", children: [{ url: raw, title: "T" }] },
+    ]);
+    const actual = out[0]?.items[0]?.url ?? null;
+    assert.equal(actual, expected, `URL parity for ${raw}`);
+  }
+
+  // Depth > 32 stops recursion in bookmarkTreeToItems.
+  let deep = { url: "https://example.com/deep", title: "Leaf" };
+  for (let i = 0; i < 40; i++) {
+    deep = { type: 2, title: `D${i}`, children: [deep] };
+  }
+  assert.deepEqual(ZenMigrationUtils.bookmarkTreeToItems([deep]), []);
+
+  // Renamed flag and missing optional fields.
+  const plan = ZenMigrationUtils.parseArcSidebar({
+    sidebar: {
+      containers: [
+        { global: {} },
+        {
+          items: [
+            "p",
+            { id: "p", childrenIds: ["a", "b"], data: {} },
+            "a",
+            {
+              id: "a",
+              title: "Custom",
+              data: {
+                tab: { savedURL: "https://example.com/a", savedTitle: "Orig" },
+              },
+            },
+            "b",
+            {
+              id: "b",
+              title: "Same",
+              data: {
+                tab: { savedURL: "https://example.com/b", savedTitle: "Same" },
+              },
+            },
+          ],
+          spaces: ["s", { title: "S", containerIDs: ["pinned", "p"] }],
+          topAppsContainerIDs: [],
+        },
+      ],
+    },
+  });
+  assert.equal(plan.spaces[0].items[0].renamed, true);
+  assert.equal("renamed" in plan.spaces[0].items[1], false);
+  assert.equal("icon" in plan.spaces[0], false);
+  assert.equal(plan.spaces[0].theme.intensity, null);
+});
+
+test("integrations / pure upstream tests and crypto/scope/URL parity", async t => {
+  const prevServices = globalThis.Services;
+  globalThis.Services = {
+    ...(prevServices ?? {}),
+    io: {
+      newURI(spec) {
+        const u = new URL(spec);
+        return {
+          spec,
+          host: u.host,
+          filePath: u.pathname + u.search,
+          query: u.search.slice(1),
+        };
+      },
+    },
+    cookies: {
+      getCookiesFromHost() {
+        return [
+          { name: "SAPISID", value: "s1" },
+          { name: "__Secure-1PAPISID", value: "s2" },
+          { name: "__Secure-3PAPISID", value: "s3" },
+        ];
+      },
+    },
+  };
+  try {
+    await runPureTasks(
+      t,
+      [
+        "../src/zen/tests/integrations/head.js",
+        "../src/zen/tests/integrations/browser_integrations_calendar_agenda.js",
+      ],
+      ["test_account_email", "test_parse_events_api"]
+    );
+    await runPureTasks(
+      t,
+      [
+        "../src/zen/tests/integrations/head.js",
+        "../src/zen/tests/integrations/browser_integrations_gmail.js",
+      ],
+      ["test_feed_parsing"]
+    );
+    await runPureTasks(
+      t,
+      [
+        "../src/zen/tests/integrations/head.js",
+        "../src/zen/tests/integrations/browser_integrations_github.js",
+      ],
+      ["test_helpers"]
+    );
+    await runPureTasks(
+      t,
+      [
+        "../src/zen/tests/integrations/head.js",
+        "../src/zen/tests/integrations/browser_integrations_figma.js",
+      ],
+      ["test_parsing"]
+    );
+    await runPureTasks(
+      t,
+      [
+        "../src/zen/tests/integrations/head.js",
+        "../src/zen/tests/integrations/browser_integrations_notion.js",
+      ],
+      ["test_parsing"]
+    );
+
+    // Gmail XML entities, CDATA, namespaces, malformed XML.
+    const rich = gmailFeedModule.parseInboxFeed(
+      `<?xml version="1.0"?><atom:feed xmlns:atom="http://purl.org/atom/ns#">` +
+        `<atom:title>Gmail - Inbox for team@example.com</atom:title>` +
+        `<atom:entry><atom:title>A &amp; B &lt;C&gt; &#65; &#x42;</atom:title>` +
+        `<atom:summary><![CDATA[raw <tag> & text]]></atom:summary>` +
+        `<atom:link href="https://mail.google.com/mail?message_id=id1#frag"/>` +
+        `<atom:issued>2026-12-09T10:00:00.123Z</atom:issued>` +
+        `<atom:author><atom:name>Bob</atom:name><atom:email>bob@example.com</atom:email></atom:author>` +
+        `</atom:entry></atom:feed>`
+    );
+    assert.equal(rich.email, "team@example.com");
+    assert.equal(rich.messages[0].id, "id1");
+    assert.equal(rich.messages[0].title, "A & B <C> A B");
+    assert.equal(rich.messages[0].snippet, "raw <tag> & text");
+    assert.equal(gmailFeedModule.parseInboxFeed("<feed><unclosed>"), null);
+    assert.equal(gmailFeedModule.parseInboxFeed("<rss><channel/></rss>"), null);
+
+    // NotionIntegration.itemUrl.
+    const notion = new nsZenNotionIntegration({
+      uri: { host: "www.notion.so" },
+    });
+    assert.equal(
+      notion.itemUrl({
+        id: "422245c5-3d78-8041-9e5a-e36592f6151b",
+        title: "Today's Reminders",
+      }),
+      "https://www.notion.so/p/Today-s-Reminders-422245c53d7880419e5ae36592f6151b"
+    );
+    assert.equal(
+      notion.itemUrl({ id: "ab-cd", title: "Café & Tea" }),
+      "https://www.notion.so/p/Café-Tea-abcd"
+    );
+    assert.equal(
+      notion.itemUrl({ id: "ab-cd" }),
+      "https://www.notion.so/p/abcd"
+    );
+    assert.equal(notion.itemUrl({}), "https://www.notion.so/");
+
+    // GoogleIntegration.scope.
+    class MailSub extends nsZenGoogleIntegration {
+      static app = "mail";
+    }
+    assert.equal(
+      MailSub.scope({ filePath: "/mail/u/2/#inbox", query: "" }),
+      "2"
+    );
+    assert.equal(
+      MailSub.scope({
+        filePath: "/mail/",
+        query: "authuser=User%2BTag%40Example.com",
+      }),
+      "user+tag@example.com"
+    );
+    assert.equal(MailSub.scope({ filePath: "/mail/", query: "" }), "0");
+
+    // GoogleCalendarIntegration.usableKey & SHA-1 SAPISIDHASH parity vs node:crypto.
+    assert.equal(
+      nsZenGoogleCalendarIntegration.usableKey("no-calendar-key"),
+      ""
+    );
+    assert.equal(
+      nsZenGoogleCalendarIntegration.usableKey("AIzaTest123"),
+      "AIzaTest123"
+    );
+    const cal = new nsZenGoogleCalendarIntegration({ userContextId: 0 });
+    const realNow = Date.now;
+    Date.now = () => 1700000000123;
+    try {
+      const header = await cal.authorization();
+      const sha1 = v =>
+        createHash("sha1")
+          .update(`1700000000123 ${v} https://calendar.google.com`)
+          .digest("hex");
+      assert.equal(
+        header,
+        `SAPISIDHASH 1700000000123_${sha1("s1")} ` +
+          `SAPISID1PHASH 1700000000123_${sha1("s2")} ` +
+          `SAPISID3PHASH 1700000000123_${sha1("s3")}`
+      );
+    } finally {
+      Date.now = realNow;
+    }
+
+    assert.deepEqual(
+      zenRust("googleCalendarSelectCalendars", {
+        items: [
+          { id: "secondary", selected: true, primary: false },
+          { id: "hidden", selected: true, hidden: true, primary: true },
+          { id: "primary", selected: true, primary: true },
+        ],
+        fallbackEmail: "fb@example.com",
+      }).map(c => c.id),
+      ["primary", "secondary"]
+    );
+    assert.deepEqual(
+      zenRust("googleCalendarSelectCalendars", {
+        items: [{ id: "off", selected: false }],
+        fallbackEmail: "fb@example.com",
+      }),
+      [{ id: "fb@example.com", primary: true }]
+    );
+    assert.deepEqual(
+      zenRust("googleCalendarMergeEvents", {
+        lists: [
+          [{ id: "a", allDay: false, start: 100, end: 200 }],
+          [
+            { id: "a", allDay: false, start: 100, end: 200 },
+            { id: "b", allDay: true, start: 0, end: 500 },
+            { id: "past", allDay: true, start: 0, end: 50 },
+            { id: "later", allDay: false, start: 900, end: 1000 },
+          ],
+        ],
+        nowMs: 100,
+        endMs: 500,
+      }).map(e => e.id),
+      ["b", "a"]
+    );
+  } finally {
+    globalThis.Services = prevServices;
+  }
+});
+
+test("library / classification, verdicts, retry table, and transfer text", () => {
+  const mimeMap = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    svg: "image/svg+xml",
+    heic: "image/heic",
+    dng: "image/x-adobe-dng",
+    mp4: "video/mp4",
+    mp3: "audio/mpeg",
+    ogg: "application/ogg",
+    pdf: "application/pdf",
+    bin: "application/octet-stream",
+  };
+  const prevCc = globalThis.Cc;
+  const prevServices = globalThis.Services;
+  const prevL10n = globalThis.Localization;
+  modules.set("resource://gre/modules/Downloads.sys.mjs", {
+    Downloads: {
+      Error: {
+        BLOCK_VERDICT_UNCOMMON: "uncommon",
+        BLOCK_VERDICT_INSECURE: "insecure",
+        BLOCK_VERDICT_POTENTIALLY_UNWANTED: "unwanted",
+      },
+    },
+  });
+  modules.set("resource://gre/modules/DownloadUtils.sys.mjs", {
+    DownloadUtils: {
+      convertByteUnits: bytes =>
+        bytes >= 1000 ? [(bytes / 1000).toFixed(1), "KB"] : [bytes, "bytes"],
+      getTimeLeft: seconds => ["", seconds],
+      convertTimeUnits: seconds => [
+        Math.floor(seconds / 60),
+        "m",
+        seconds % 60,
+        "s",
+      ],
+    },
+  });
+  globalThis.Cc = {
+    "@mozilla.org/mime;1": {
+      getService: () => ({
+        getTypeFromExtension(ext) {
+          if (ext in mimeMap) {
+            return mimeMap[ext];
+          }
+          throw new Error("unknown");
+        },
+      }),
+    },
+  };
+  globalThis.Services = {
+    ...(prevServices ?? {}),
+    intl: {
+      NumberFormat: class {
+        format(v) {
+          return String(v);
+        }
+      },
+    },
+  };
+  globalThis.Localization = class {
+    formatValueSync(id, args) {
+      return args ? `${id}:${JSON.stringify(args)}` : id;
+    }
+  };
+  try {
+    assert.equal(libraryUtilsModule.extensionOf("/a/b/Photo.PNG"), "png");
+    assert.equal(libraryUtilsModule.extensionOf("C:\\dir\\doc.PDF"), "pdf");
+    assert.equal(libraryUtilsModule.extensionOf(".gitignore"), "");
+    assert.equal(libraryUtilsModule.extensionOf("noext"), "");
+
+    assert.equal(libraryUtilsModule.mediaKindOf("a.png"), "image");
+    assert.equal(libraryUtilsModule.mediaKindOf("a.mp4"), "video");
+    assert.equal(libraryUtilsModule.mediaKindOf("a.mp3"), "audio");
+    assert.equal(libraryUtilsModule.mediaKindOf("movie.mkv"), "video");
+    assert.equal(libraryUtilsModule.mediaKindOf("sound.ogg"), "audio");
+    assert.equal(libraryUtilsModule.mediaKindOf("doc.pdf"), null);
+
+    assert.equal(libraryUtilsModule.fileGroupOf("a.jpg"), "images");
+    assert.equal(libraryUtilsModule.fileGroupOf("a.mkv"), "video");
+    assert.equal(libraryUtilsModule.fileGroupOf("a.ogg"), "audio");
+    assert.equal(libraryUtilsModule.fileGroupOf("a.pdf"), "documents");
+    assert.equal(libraryUtilsModule.fileGroupOf("a.7z"), "archives");
+    assert.equal(libraryUtilsModule.fileGroupOf("a.dmg"), "apps");
+    assert.equal(libraryUtilsModule.fileGroupOf("a.bin"), null);
+
+    assert.equal(libraryUtilsModule.canDrawThumbnail("a.png"), true);
+    assert.equal(libraryUtilsModule.canDrawThumbnail("a.svg"), false);
+    assert.equal(libraryUtilsModule.canDrawThumbnail("a.heic"), false);
+    assert.equal(libraryUtilsModule.canDrawThumbnail("a.dng"), false);
+    assert.equal(libraryUtilsModule.canDrawThumbnail("a.mp4"), false);
+
+    assert.equal(
+      libraryUtilsModule.blockedText({
+        error: { reputationCheckVerdict: "uncommon" },
+      }),
+      "downloads-blocked-uncommon"
+    );
+    assert.equal(
+      libraryUtilsModule.blockedText({
+        error: { reputationCheckVerdict: "insecure" },
+      }),
+      "downloads-blocked-potentially-insecure"
+    );
+    assert.equal(
+      libraryUtilsModule.blockedText({
+        error: { reputationCheckVerdict: "unwanted" },
+      }),
+      "downloads-blocked-potentially-unwanted"
+    );
+    assert.equal(
+      libraryUtilsModule.blockedText({ error: {} }),
+      "downloads-blocked-malware"
+    );
+
+    assert.equal(
+      libraryUtilsModule.canRetry({ stopped: true, canceled: true }),
+      true
+    );
+    assert.equal(
+      libraryUtilsModule.canRetry({ stopped: true, error: {} }),
+      true
+    );
+    assert.equal(
+      libraryUtilsModule.canRetry({ stopped: false, canceled: true }),
+      false
+    );
+    assert.equal(
+      libraryUtilsModule.canRetry({
+        stopped: true,
+        succeeded: true,
+        canceled: true,
+      }),
+      false
+    );
+    assert.equal(
+      libraryUtilsModule.canRetry({
+        stopped: true,
+        error: { becauseBlockedByReputationCheck: true },
+      }),
+      false
+    );
+
+    assert.equal(
+      libraryUtilsModule.transferText(
+        {
+          currentBytes: 500,
+          hasProgress: false,
+          stopped: false,
+          speed: 1000,
+        },
+        { speed: true }
+      ),
+      '500 bytes · library-downloads-speed:{"rate":"1.0","unit":"KB"}'
+    );
+    assert.equal(
+      libraryUtilsModule.transferText({
+        currentBytes: 2000,
+        totalBytes: 8000,
+        hasProgress: true,
+        stopped: true,
+        speed: 0,
+      }),
+      "2.0/8.0 KB"
+    );
+    assert.equal(
+      libraryUtilsModule.transferText(
+        {
+          currentBytes: 500,
+          totalBytes: 2000,
+          hasProgress: true,
+          stopped: false,
+          speed: 100,
+        },
+        { speed: true }
+      ),
+      '500 bytes/2.0 KB · library-downloads-speed:{"rate":100,"unit":"bytes"} · 0m 15s'
+    );
+  } finally {
+    globalThis.Cc = prevCc;
+    globalThis.Services = prevServices;
+    globalThis.Localization = prevL10n;
+  }
+});
+
+test("little window / size, HiDPI placement, clamping, and centerscreen fallback", () => {
+  const prevCc = globalThis.Cc;
+  const prevServices = globalThis.Services;
+  const prevApp = globalThis.AppConstants;
+  const store = new Map();
+  let pointerOk = true;
+  let pointerX = 100;
+  let pointerY = 100;
+  let openedFeatures = "";
+  let screenRect = [0, 50, 2000, 1200];
+  let screenScale = 2;
+
+  modules.set("resource:///modules/BrowserWindowTracker.sys.mjs", {
+    BrowserWindowTracker: {
+      openWindow({ features }) {
+        openedFeatures = features;
+        return {};
+      },
+    },
+  });
+  modules.set(
+    "moz-src:///toolkit/components/pictureinpicture/PictureInPicture.sys.mjs",
+    {
+      PictureInPicture: {
+        getWorkingScreen: () => ({
+          defaultCSSScaleFactor: screenScale,
+          contentsScaleFactor: 1,
+        }),
+        getAvailScreenSize: () => screenRect,
+      },
+    }
+  );
+  class FakeBag {
+    setPropertyAsBool() {}
+    appendElement() {}
+  }
+  const factory = () => ({ createInstance: () => new FakeBag() });
+  globalThis.AppConstants = {
+    ...prevApp,
+    BROWSER_CHROME_URL: "chrome://browser/content/browser.xhtml",
+  };
+  globalThis.Cc = {
+    "@mozilla.org/supports-PRUint32;1": factory(),
+    "@mozilla.org/supports-string;1": factory(),
+    "@mozilla.org/hash-property-bag;1": factory(),
+    "@mozilla.org/array;1": factory(),
+    "@mozilla.org/gfx/screenmanager;1": {
+      getService: () => ({
+        primaryScreen: { defaultCSSScaleFactor: 1, contentsScaleFactor: 1 },
+      }),
+    },
+  };
+  globalThis.Services = {
+    ...(prevServices ?? {}),
+    xulStore: {
+      getValue: (_url, _id, name) => store.get(name) ?? "",
+      setValue: (_url, _id, name, val) => store.set(name, val),
+    },
+    zen: {
+      getPointerPosition(x, y) {
+        x.value = pointerX;
+        y.value = pointerY;
+        return pointerOk;
+      },
+    },
+    scriptSecurityManager: { getSystemPrincipal: () => ({}) },
+    focus: { activeWindow: {} },
+  };
+
+  try {
+    assert.deepEqual(ZenLittleWindow.windowSize, { width: 1200, height: 800 });
+    store.set("width", "850px");
+    store.set("height", "120");
+    assert.deepEqual(ZenLittleWindow.windowSize, { width: 850, height: 300 });
+    assert.deepEqual(
+      ZenLittleWindow.windowSizeOn({ availWidth: 700, availHeight: 500 }),
+      { width: 700, height: 300 }
+    );
+
+    store.set("width", "600");
+    store.set("height", "400");
+    pointerOk = false;
+    ZenLittleWindow.open({ url: "https://example.com" });
+    assert.equal(openedFeatures, "width=600,height=400,centerscreen");
+
+    pointerOk = true;
+    screenRect = [0, 50, 2000, 1200];
+    screenScale = 2;
+    ZenLittleWindow.open({
+      url: "https://example.com",
+      atPointer: false,
+      openerWindow: {
+        devicePixelRatio: 1,
+        desktopToDeviceScale: 1,
+        document: { documentElement: { hasAttribute: () => false } },
+      },
+    });
+    assert.equal(openedFeatures, "width=600,height=400,left=400,top=250");
+
+    // Pointer near top-left clamps to availLeft/availTop and scales by featuresScale=2.
+    pointerX = 5;
+    pointerY = 10;
+    screenRect = [100, 80, 1920, 1080];
+    screenScale = 1;
+    ZenLittleWindow.open({
+      url: "https://example.com",
+      atPointer: true,
+      openerWindow: {
+        devicePixelRatio: 2,
+        desktopToDeviceScale: 1,
+        document: { documentElement: { hasAttribute: () => false } },
+      },
+    });
+    assert.equal(openedFeatures, "width=600,height=400,left=50,top=40");
+
+    // Oversized window without openerWindow leaves dimensions uncapped and pins to display origin.
+    store.set("width", "1500");
+    store.set("height", "1000");
+    screenRect = [20, 30, 1000, 700];
+    ZenLittleWindow.open({ url: "https://example.com", atPointer: true });
+    assert.equal(openedFeatures, "width=1500,height=1000,left=20,top=30");
+
+    // With openerWindow.screen, dimensions are capped to availWidth/availHeight.
+    ZenLittleWindow.open({
+      url: "https://example.com",
+      atPointer: true,
+      openerWindow: {
+        devicePixelRatio: 1,
+        desktopToDeviceScale: 1,
+        screen: { availWidth: 1000, availHeight: 700 },
+        document: { documentElement: { hasAttribute: () => false } },
+      },
+    });
+    assert.equal(openedFeatures, "width=1000,height=700,left=20,top=30");
+  } finally {
+    globalThis.Cc = prevCc;
+    globalThis.Services = prevServices;
+    globalThis.AppConstants = prevApp;
+  }
 });

@@ -572,4 +572,248 @@ fn dispatches_every_request_variant_and_reports_invalid_json() {
         call(json!({ "op": "githubParseIssuePath", "pathname": "/o/r/issues/7" }))["value"],
         json!({ "repo": "o/r", "number": "7" })
     );
+
+    // Wave 5: migration
+    assert_eq!(
+        call(json!({
+            "op": "migrationParseArcSidebar",
+            "sidebar": { "sidebar": { "containers": [] } }
+        }))["value"],
+        json!({ "favorites": [], "spaces": [] })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "migrationFilterArcPlan",
+            "plan": { "favorites": [], "spaces": [{ "id": "s1", "profile": "Work" }, { "id": "s2", "profile": "Default" }] },
+            "profileId": "Work"
+        }))["value"]["spaces"],
+        json!([{ "id": "s1", "profile": "Work" }])
+    );
+    assert_eq!(
+        call(json!({
+            "op": "migrationSpaceThemeFromArc",
+            "theme": { "colors": [[51, 102, 153]], "intensity": 0.5, "noise": 0.5, "overlay": "grain" },
+            "isMacos": true
+        }))["value"]["opacity"],
+        0.55
+    );
+    assert_eq!(
+        call(json!({
+            "op": "migrationBookmarkTreeToItems",
+            "children": [{ "type": 2, "title": "F", "children": [{ "url": "https://example.com", "title": "Ex" }] }],
+            "typeFolder": 2,
+            "typeBookmark": 1
+        }))["value"],
+        json!([{ "type": "folder", "title": "F", "items": [{ "type": "tab", "url": "https://example.com/", "title": "Ex" }] }])
+    );
+
+    // Wave 5: integrations
+    assert!(
+        call(json!({
+            "op": "googleSapisidAuth",
+            "tsMs": 1000,
+            "origin": "https://calendar.google.com",
+            "sapisid": "abc"
+        }))["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("SAPISIDHASH 1000_")
+    );
+    assert_eq!(
+        call(json!({ "op": "googleCalendarUsableKey", "key": "no-cal-key" }))["value"],
+        ""
+    );
+    assert_eq!(
+        call(json!({
+            "op": "googleCalendarSelectCalendars",
+            "items": [{ "id": "a", "selected": true, "primary": false }, { "id": "b", "selected": true, "primary": true }],
+            "fallbackEmail": "fb@example.com"
+        }))["value"][0]["id"],
+        "b"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "googleCalendarMergeEvents",
+            "lists": [[{ "id": "e1", "allDay": false, "start": 10.0, "end": 20.0 }]],
+            "nowMs": 0.0,
+            "endMs": 100.0
+        }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        call(json!({ "op": "calendarIsWebUrl", "url": "https://meet.google.com/x" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "calendarFindAccountEmail", "html": "<span>hi@example.org</span>" }))["value"],
+        "hi@example.org"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "calendarParseEvents",
+            "payload": { "items": [{ "id": "x", "summary": "Standup", "start": { "date": "2026-12-10" }, "end": { "date": "2026-12-11" } }] },
+            "localTimes": { "2026-12-10T00:00:00": 100.0, "2026-12-11T00:00:00": 200.0 }
+        }))["value"][0]["start"],
+        100
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "googleIntegrationScope", "app": "mail", "filePath": "/mail/u/1/", "query": "" })
+        )["value"],
+        "1"
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "gmailMessageId", "href": "https://mail.google.com/?message_id=abc&x=1" })
+        )["value"],
+        "abc"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "gmailParseInboxFeed",
+            "xml": "<feed><title>Gmail - Inbox for a@b.com</title></feed>"
+        }))["value"]["email"],
+        "a@b.com"
+    );
+    assert_eq!(
+        call(json!({ "op": "githubParsePullUrl", "filePath": "/a/b/pull/9" }))["value"],
+        json!({ "repo": "a/b", "number": 9 })
+    );
+    assert_eq!(
+        call(json!({ "op": "githubAuthorName", "login": "renovate[bot]" }))["value"],
+        "renovate"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "githubPullItem",
+            "pr": { "repoNameWithOwner": "a/b", "number": 3, "author": { "displayLogin": "bot[bot]" }, "permalink": "https://github.com/a/b/pull/3" }
+        }))["value"]["id"],
+        "a/b#3"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "figmaParseRecentFiles",
+            "json": { "meta": { "recent_files": [{ "key": "k1", "name": "UI" }] } }
+        }))["value"][0]["id"],
+        "k1"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "notionWorkspacesOf",
+            "json": { "recordMap": { "space": { "s1": { "value": { "name": "Zen" } } } } }
+        }))["value"],
+        json!([{ "id": "s1", "name": "Zen" }])
+    );
+    assert_eq!(
+        call(json!({
+            "op": "notionParseRecentPages",
+            "json": { "pages": [{ "id": "p1", "name": "Home", "visitedAt": 5 }] }
+        }))["value"][0]["id"],
+        "p1"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "notionItemUrl",
+            "origin": "https://app.notion.com",
+            "id": "ab-cd",
+            "title": "My Page"
+        }))["value"],
+        "https://app.notion.com/p/My-Page-abcd"
+    );
+
+    // Wave 5: library
+    assert_eq!(
+        call(json!({ "op": "libraryExtensionOf", "fileName": "a/b/File.PDF" }))["value"],
+        "pdf"
+    );
+    assert_eq!(
+        call(json!({ "op": "libraryMediaKindOf", "contentType": "", "extension": "mkv" }))["value"],
+        "video"
+    );
+    assert_eq!(
+        call(json!({ "op": "libraryFileGroupOf", "contentType": "image/png", "extension": "png" }))
+            ["value"],
+        "images"
+    );
+    assert_eq!(
+        call(json!({ "op": "libraryCanDrawThumbnail", "contentType": "image/svg+xml" }))["value"],
+        false
+    );
+    assert_eq!(
+        call(json!({
+            "op": "libraryBlockedL10nId",
+            "verdict": "u",
+            "uncommon": "u",
+            "insecure": "i",
+            "unwanted": "w"
+        }))["value"],
+        "downloads-blocked-uncommon"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "libraryCanRetryDownload",
+            "stopped": true,
+            "succeeded": false,
+            "blocked": false,
+            "canceled": true,
+            "hasError": false
+        }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({
+            "op": "libraryFormatTransferText",
+            "current": "10",
+            "currentUnit": "MB",
+            "totalValue": "20",
+            "totalUnit": "MB",
+            "hasProgress": true,
+            "rate": "2 MB/s",
+            "timeLeft": "5s"
+        }))["value"],
+        "10/20 MB · 2 MB/s · 5s"
+    );
+
+    // Wave 5: little window
+    assert_eq!(
+        call(json!({
+            "op": "littleWindowSize",
+            "storedWidth": "900px",
+            "storedHeight": "500",
+            "availWidth": 800.0,
+            "availHeight": 600.0
+        }))["value"],
+        json!({ "width": 800.0, "height": 500.0 })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "littleWindowPosition",
+            "input": {
+                "width": 600.0,
+                "height": 400.0,
+                "pointerX": 100.0,
+                "pointerY": 100.0,
+                "availLeft": 0.0,
+                "availTop": 0.0,
+                "availWidth": 2000.0,
+                "availHeight": 1200.0,
+                "screenScale": 1.0,
+                "featuresScale": 1.0,
+                "atPointer": false
+            }
+        }))["value"],
+        json!({ "left": 700, "top": 400 })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "littleWindowFeatures",
+            "width": 680.0,
+            "height": 66.0,
+            "position": null
+        }))["value"],
+        "width=680,height=66,centerscreen"
+    );
 }

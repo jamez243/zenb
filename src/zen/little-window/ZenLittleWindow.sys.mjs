@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 
 const lazy = {};
@@ -18,15 +19,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 const LITTLE_WINDOW_ATTRIBUTE = "zen-little-window";
 const LITTLE_WINDOW_URLBAR_ONLY_ATTRIBUTE = "zen-little-window-urlbar-only";
-const LITTLE_WINDOW_WIDTH = 1200;
-const LITTLE_WINDOW_HEIGHT = 800;
 const LITTLE_WINDOW_BAR_WIDTH = 680;
 const LITTLE_WINDOW_BAR_HEIGHT = 66;
-const LITTLE_WINDOW_MIN_WIDTH = 400;
-const LITTLE_WINDOW_MIN_HEIGHT = 300;
 const LITTLE_WINDOW_STORE_ID = "zen-little-window";
-
-const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
 
 class nsZenLittleWindowService {
   /**
@@ -34,21 +29,7 @@ class nsZenLittleWindowService {
    * last left one at, if any.
    */
   get windowSize() {
-    const stored = (name, fallback, min) => {
-      const value = parseInt(
-        Services.xulStore.getValue(
-          AppConstants.BROWSER_CHROME_URL,
-          LITTLE_WINDOW_STORE_ID,
-          name
-        ),
-        10
-      );
-      return Number.isFinite(value) ? Math.max(value, min) : fallback;
-    };
-    return {
-      width: stored("width", LITTLE_WINDOW_WIDTH, LITTLE_WINDOW_MIN_WIDTH),
-      height: stored("height", LITTLE_WINDOW_HEIGHT, LITTLE_WINDOW_MIN_HEIGHT),
-    };
+    return this.windowSizeOn();
   }
 
   /**
@@ -57,11 +38,18 @@ class nsZenLittleWindowService {
    *   window at on the given screen, which it never exceeds.
    */
   windowSizeOn(aScreen) {
-    const { width, height } = this.windowSize;
-    return {
-      width: Math.min(width, aScreen?.availWidth ?? Infinity),
-      height: Math.min(height, aScreen?.availHeight ?? Infinity),
-    };
+    const read = name =>
+      Services.xulStore.getValue(
+        AppConstants.BROWSER_CHROME_URL,
+        LITTLE_WINDOW_STORE_ID,
+        name
+      );
+    return zenRust("littleWindowSize", {
+      storedWidth: read("width") ?? null,
+      storedHeight: read("height") ?? null,
+      availWidth: aScreen?.availWidth,
+      availHeight: aScreen?.availHeight,
+    });
   }
 
   /**
@@ -163,17 +151,17 @@ class nsZenLittleWindowService {
     const { width, height } = url
       ? this.windowSizeOn(openerWindow?.screen)
       : { width: LITTLE_WINDOW_BAR_WIDTH, height: LITTLE_WINDOW_BAR_HEIGHT };
-    let features = `width=${width},height=${height},centerscreen`;
     const position = this.#positionOnPointerScreen(
       width,
       height,
       openerWindow,
       atPointer
     );
-    if (position) {
-      const { left, top } = position;
-      features = `width=${width},height=${height},left=${left},top=${top}`;
-    }
+    const features = zenRust("littleWindowFeatures", {
+      width,
+      height,
+      position,
+    });
     const win = lazy.BrowserWindowTracker.openWindow({
       openerWindow,
       args,
@@ -212,20 +200,6 @@ class nsZenLittleWindowService {
     const screen = lazy.PictureInPicture.getWorkingScreen(x.value, y.value);
     const [availLeft, availTop, availWidth, availHeight] =
       lazy.PictureInPicture.getAvailScreenSize(screen);
-    const desktopWidth = width * cssToDesktopScale(screen);
-    const desktopHeight = height * cssToDesktopScale(screen);
-    const centerX = atPointer ? x.value : availLeft + availWidth / 2;
-    const centerY = atPointer ? y.value : availTop + availHeight / 2;
-    const left = clamp(
-      centerX - desktopWidth / 2,
-      availLeft,
-      availLeft + availWidth - desktopWidth
-    );
-    const top = clamp(
-      centerY - desktopHeight / 2,
-      availTop,
-      availTop + availHeight - desktopHeight
-    );
 
     // The window watcher reads left and top in the CSS pixels of the opener,
     // or of the primary screen without one.
@@ -235,10 +209,21 @@ class nsZenLittleWindowService {
           Cc["@mozilla.org/gfx/screenmanager;1"].getService(Ci.nsIScreenManager)
             .primaryScreen
         );
-    return {
-      left: Math.round(left / featuresScale),
-      top: Math.round(top / featuresScale),
-    };
+    return zenRust("littleWindowPosition", {
+      input: {
+        width,
+        height,
+        pointerX: x.value,
+        pointerY: y.value,
+        availLeft,
+        availTop,
+        availWidth,
+        availHeight,
+        screenScale: cssToDesktopScale(screen),
+        featuresScale,
+        atPointer: !!atPointer,
+      },
+    });
   }
 
   /**
