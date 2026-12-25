@@ -4,6 +4,7 @@
 
 import { nsZenDOMOperatedFeature } from "chrome://browser/content/zen-components/ZenCommonUtils.mjs";
 import { nsZenThemePicker } from "resource:///modules/zen/ZenGradientGenerator.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -18,10 +19,6 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const SHARE_DOCUMENT_VERSION = "1";
-
-const SHAREABLE_URL_RE = /^https?:\/\//i;
-const SHAREABLE_ICON_RE = /^(data:|chrome:)/;
-const FOLDER_ICON_RE = /^chrome:\/\//;
 
 /**
  * Shares spaces, folders and split views through the share server, and
@@ -175,16 +172,10 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
    */
   showCreateError(error) {
     console.error("ZenShare: could not create share:", error);
-    const descriptions = {
-      auth: "zen-share-error-auth-description",
-      "too-large": "zen-share-error-too-large-description",
-      "rate-limited": "zen-share-error-rate-limited-description",
-      network: "zen-share-error-network-description",
-      empty: "zen-share-error-empty-description",
-    };
     gZenUIManager.showToast("zen-share-error-toast", {
-      descriptionId:
-        descriptions[error.code] || "zen-share-error-server-description",
+      descriptionId: zenRust("shareCreateErrorDesc", {
+        code: typeof error?.code === "string" ? error.code : null,
+      }),
       timeout: 6000,
     });
   }
@@ -240,7 +231,7 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
 
   #serializeTab(tab, { pinned = false } = {}) {
     const url = tab.linkedBrowser?.currentURI?.spec;
-    if (!url || !SHAREABLE_URL_RE.test(url)) {
+    if (!url || !zenRust("shareIsShareableUrl", { url })) {
       return null;
     }
     const item = { type: "tab", url };
@@ -259,79 +250,23 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
   }
 
   #serializeIcon(tab) {
-    let icon = tab.getAttribute("image") || "";
-    if (icon.startsWith("moz-remote-image:")) {
-      try {
-        icon =
-          new URLSearchParams(Services.io.newURI(icon).query).get("url") || "";
-      } catch (e) {
-        return "";
-      }
-    }
-    return SHAREABLE_ICON_RE.test(icon) ? icon : "";
+    const icon = tab.getAttribute("image") || null;
+    return zenRust("shareSerializeIcon", { icon });
   }
 
   #serializeTheme(theme) {
-    if (theme?.type !== "gradient" || !Array.isArray(theme.gradientColors)) {
-      return null;
-    }
-    const gradientColors = theme.gradientColors
-      .map(color => this.#serializeGradientColor(color))
-      .filter(Boolean);
-    if (!gradientColors.length) {
-      return null;
-    }
-    return { type: "gradient", gradientColors };
+    return zenRust("shareSerializeTheme", { theme: theme ?? null });
   }
 
   #serializeGradientColor(color) {
-    let c = color?.c;
-    if (typeof c === "string") {
-      c = this.#parseCssColor(c);
-    } else if (Array.isArray(c)) {
-      c = c.slice(0, 3).map(Number);
-    }
-    if (
-      !Array.isArray(c) ||
-      c.length !== 3 ||
-      c.some(n => !Number.isFinite(n))
-    ) {
-      return null;
-    }
-    const out = { c, type: typeof color.type === "string" ? color.type : "" };
-    if (typeof color.isCustom === "boolean") {
-      out.isCustom = color.isCustom;
-    }
-    if (typeof color.isPrimary === "boolean") {
-      out.isPrimary = color.isPrimary;
-    }
-    if (typeof color.algorithm === "string") {
-      out.algorithm = color.algorithm;
-    }
-    if (color.lightness !== undefined && color.lightness !== null) {
-      out.lightness = String(color.lightness);
-    }
-    if (
-      Number.isFinite(color.position?.x) &&
-      Number.isFinite(color.position?.y)
-    ) {
-      out.position = { x: color.position.x, y: color.position.y };
-    }
-    return out;
+    const serialized = zenRust("shareSerializeTheme", {
+      theme: { type: "gradient", gradientColors: [color] },
+    });
+    return serialized?.gradientColors?.[0] ?? null;
   }
 
   #parseCssColor(value) {
-    const hex = value.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1];
-    if (hex) {
-      const full =
-        hex.length === 3 ? [...hex].map(ch => ch + ch).join("") : hex;
-      return [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16));
-    }
-    const numbers = value
-      .match(/\d+(\.\d+)?/g)
-      ?.slice(0, 3)
-      .map(Number);
-    return numbers?.length === 3 ? numbers : null;
+    return zenRust("shareParseCssColor", { value });
   }
 
   // Mark: importing
@@ -448,13 +383,10 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
       item = doc.shared?.type === "splitView" ? doc.shared : null;
     } catch (e) {
       console.error("ZenShare: could not load shared split view:", e);
-      const descriptions = {
-        "not-found": "zen-share-import-error-dead-description",
-        "invalid-document": "zen-share-import-error-invalid-description",
-      };
       gZenUIManager.showToast("zen-share-import-error-toast", {
-        descriptionId:
-          descriptions[e.code] || "zen-share-error-network-description",
+        descriptionId: zenRust("shareImportErrorDesc", {
+          code: typeof e?.code === "string" ? e.code : null,
+        }),
         timeout: 6000,
       });
       failure();
@@ -561,13 +493,11 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
       preview = await lazy.ZenShareClient.fetchSharePreview(share);
     } catch (e) {
       console.error("ZenShare: could not load share preview:", e);
-      const descriptions = {
-        "not-found": "zen-share-import-error-dead-description",
-        "invalid-document": "zen-share-import-error-invalid-description",
-      };
       document.l10n.setAttributes(
         statusEl,
-        descriptions[e.code] || "zen-share-error-network-description"
+        zenRust("shareImportErrorDesc", {
+          code: typeof e?.code === "string" ? e.code : null,
+        })
       );
       return;
     }
@@ -664,12 +594,12 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
     `).firstElementChild;
     row.title = entry.url;
     row.querySelector(".zen-share-overlay-row-icon").src =
-      entry.image && SHAREABLE_ICON_RE.test(entry.image)
+      entry.image && zenRust("shareIsShareableIcon", { icon: entry.image })
         ? entry.image
         : `page-icon:${entry.url}`;
     row.querySelector(".zen-share-overlay-row-label").textContent =
       entry.label || entry.url;
-    if (!SHAREABLE_URL_RE.test(entry.url || "")) {
+    if (!zenRust("shareIsShareableUrl", { url: entry.url || "" })) {
       return row;
     }
     row.addEventListener("click", () => {
@@ -727,7 +657,7 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
     );
     const svg = nsZenFolder.rawIcon.cloneNode(true);
     svg.classList.add("zen-share-overlay-folder-icon");
-    if (customIcon && FOLDER_ICON_RE.test(customIcon)) {
+    if (customIcon && zenRust("shareIsFolderIcon", { icon: customIcon })) {
       svg.querySelector(".icon image").setAttribute("href", customIcon);
     }
     return svg;
@@ -806,7 +736,7 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
         ? parentFolder.groupContainer.lastElementChild
         : null,
     });
-    if (item.icon && FOLDER_ICON_RE.test(item.icon)) {
+    if (item.icon && zenRust("shareIsFolderIcon", { icon: item.icon })) {
       gZenFolders.setFolderUserIcon(folder, item.icon);
     }
     folder.creating = true;
@@ -868,7 +798,7 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
 
   #importTab(item, workspaceId, { lazyBrowser = true, userContextId } = {}) {
     if (
-      !SHAREABLE_URL_RE.test(item.url || "") ||
+      !zenRust("shareIsShareableUrl", { url: item.url || "" }) ||
       lazy.ZenShareClient.parseShareUrl(item.url)
     ) {
       console.error("ZenShare: refusing to import url", item.url);
@@ -891,7 +821,7 @@ class nsZenShareManager extends nsZenDOMOperatedFeature {
     if (workspaceId) {
       tab.setAttribute("zen-workspace-id", workspaceId);
     }
-    if (item.image && SHAREABLE_ICON_RE.test(item.image)) {
+    if (item.image && zenRust("shareIsShareableIcon", { icon: item.image })) {
       try {
         gBrowser.setIcon(tab, item.image);
         lazy.TabStateCache.update(tab.linkedBrowser.permanentKey, {

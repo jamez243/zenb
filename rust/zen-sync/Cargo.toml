@@ -1,0 +1,11 @@
+[package]
+name = "zen-sync"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+tempfile = "3"
+zen-generate = { path = "../zen-generate" }
+zen-tokens = { path = "../zen-tokens" }

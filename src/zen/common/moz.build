@@ -13,6 +13,8 @@ EXTRA_JS_MODULES += [
     "sys/ZenCustomizableUI.sys.mjs",
     "sys/ZenPeriodicTask.sys.mjs",
     "sys/ZenProviderManager.sys.mjs",
+    "sys/ZenRust.sys.mjs",
+    "sys/ZenRustBinary.sys.mjs",
     "sys/ZenUIMigration.sys.mjs",
 ]
 

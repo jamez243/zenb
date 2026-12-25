@@ -10,6 +10,7 @@ import {
   labelFor,
 } from "resource:///modules/ZenUBGlobalActions.sys.mjs";
 import { zenUrlbarResultsLearner } from "./ZenUBResultsLearner.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -17,16 +18,6 @@ const DYNAMIC_TYPE_NAME = "zen-actions";
 
 // The suggestion index of the actions row within the urlbar results.
 const MAX_RECENT_ACTIONS = 5;
-
-const MINIMUM_QUERY_SCORE = 92;
-const MINIMUM_PREFIXED_QUERY_SCORE = 30;
-
-// Exact and prefix matches must outrank any fuzzy match. The fuzzy score grows
-// quadratically with a run of consecutive matches, so a longer label that merely
-// contains the query ("Reopen Closed Tab" for "close tab") could beat the label
-// that is exactly the query.
-const EXACT_MATCH_SCORE = 1_000_000;
-const PREFIX_MATCH_SCORE = 100_000;
 
 ChromeUtils.defineESModuleGetters(lazy, {
   UrlbarResult: "chrome://browser/content/urlbar/UrlbarResult.mjs",
@@ -135,88 +126,21 @@ function payloadAndSimpleHighlights(tokens, payloadInfo) {
 }
 
 /**
- * A VS Code-style fuzzy scoring algorithm.
- *
- * @param {string} target The string to score against.
- * @param {string} query The user's search query.
- * @returns {number} A score representing the match quality.
+ * A VS Code-style fuzzy scoring algorithm (implemented in Rust/Wasm).
  *
  * -credits: Thanks a lot @BibekBhusal0 on GitHub for this implementation!
- */
-function calculateFuzzyScore(target, query) {
-  if (!target || !query) {
-    return 0;
-  }
-  const targetLower = target.toLowerCase();
-  const queryLower = query.toLowerCase();
-  const targetLen = target.length;
-  const queryLen = query.length;
-  if (queryLen > targetLen) {
-    return 0;
-  }
-  if (queryLen === 0) {
-    return 0;
-  }
-  // 1. Exact match gets the highest score.
-  if (targetLower === queryLower) {
-    return EXACT_MATCH_SCORE;
-  }
-  // 2. Exact prefix matches are heavily prioritized.
-  if (targetLower.startsWith(queryLower)) {
-    return PREFIX_MATCH_SCORE + queryLen;
-  }
-  let score = 0;
-  let queryIndex = 0;
-  let lastMatchIndex = -1;
-  let consecutiveMatches = 0;
-  for (let targetIndex = 0; targetIndex < targetLen; targetIndex++) {
-    if (
-      queryIndex < queryLen &&
-      targetLower[targetIndex] === queryLower[queryIndex]
-    ) {
-      let bonus = 10;
-      // Bonus for matching at the beginning of a word
-      if (
-        targetIndex === 0 ||
-        [" ", "-", "_"].includes(targetLower[targetIndex - 1])
-      ) {
-        bonus += 15;
-      }
-      // Bonus for consecutive matches
-      if (lastMatchIndex === targetIndex - 1) {
-        consecutiveMatches++;
-        bonus += 20 * consecutiveMatches;
-      } else {
-        consecutiveMatches = 0;
-      }
-      // Penalty for distance from the last match
-      if (lastMatchIndex !== -1) {
-        const distance = targetIndex - lastMatchIndex;
-        bonus -= Math.min(distance - 1, 10); // Cap penalty
-      }
-      score += bonus;
-      lastMatchIndex = targetIndex;
-      queryIndex++;
-    }
-  }
-  return queryIndex === queryLen ? score : 0;
-}
-
-/**
+ *
  * @param {string} target The text an entry is found by.
  * @param {string} query The user's search query.
  * @param {boolean} isPrefixed Whether the query runs inside a Zen search mode.
  * @returns {number} The match score, or 0 when the entry should not be shown.
  */
 export function scoreActionMatch(target, query, isPrefixed) {
-  if (isPrefixed && !query.length) {
-    return 100;
-  }
-  const score = calculateFuzzyScore(target, query);
-  return score >
-    (isPrefixed ? MINIMUM_PREFIXED_QUERY_SCORE : MINIMUM_QUERY_SCORE)
-    ? score
-    : 0;
+  return zenRust("actionScore", {
+    target: target ?? "",
+    query: query ?? "",
+    isPrefixed: !!isPrefixed,
+  });
 }
 
 /**

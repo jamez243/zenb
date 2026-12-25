@@ -3,30 +3,16 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { nsZenMultiWindowFeature } from "chrome://browser/content/zen-components/ZenCommonUtils.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const kMinLayerAlpha = 0.2;
 const kMaxLayerAlpha = 0.88;
 const kMinTranslucentLayerAlpha = 0.85;
 const kMinWindowAlpha = 0.35;
 const kMaxWindowAlpha = 1;
-const kTextOpacity = 0.9;
-const kTextTint = 0.14;
 const kMaxUnderlayMix = 0.18;
-const kGradientStops = 12;
-const kGradientChroma = 0;
-const kGradientHueEase = 0;
-const kBaseGradientStart = 0;
-const kBaseGradientEnd = 0.75;
-const kOverlayStart = 0;
-const kOverlayEnd = 1;
-const kOverlayMaxAlpha = 0.9;
-const kOverlayStrips = 64;
-const kOverlayAngle = 180;
-const kOverlayReferenceAspect = 16 / 10;
 const kDarkUnderlay = Object.freeze([19, 19, 19]);
 const kLightUnderlay = Object.freeze([255, 255, 255]);
-const kShadedDarkLuminance = 0.1;
-const kCustomGradientAngle = -30;
 const kTextures = ["none", "grain", "sand", "denim", "tweed"];
 const kDefaultTexture = "grain";
 const kGrainDefault = 10 / 16;
@@ -44,212 +30,6 @@ const kBlankWindowColors = {
 
 // Private windows always use the same dark color.
 const kPrivateWindowColors = [[11, 10, 11]];
-
-function toLinear(c) {
-  const a = Math.abs(c);
-  return (
-    Math.sign(c) * (a <= 0.04045 ? a / 12.92 : ((a + 0.055) / 1.055) ** 2.4)
-  );
-}
-
-function toGamma(c) {
-  const a = Math.abs(c);
-  return (
-    Math.sign(c) * (a <= 0.0031308 ? a * 12.92 : 1.055 * a ** (1 / 2.4) - 0.055)
-  );
-}
-
-function srgbToLinear(channel) {
-  return toLinear(channel / 255);
-}
-
-function linearToSrgb(c) {
-  return Math.min(255, Math.max(0, toGamma(c) * 255));
-}
-
-function rgbToOklab(color) {
-  const r = color[0];
-  const g = color[1];
-  const b = color[2];
-  const lr = srgbToLinear(r);
-  const lg = srgbToLinear(g);
-  const lb = srgbToLinear(b);
-  const l = Math.cbrt(
-    0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
-  );
-  const m = Math.cbrt(
-    0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
-  );
-  const s = Math.cbrt(
-    0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
-  );
-  return [
-    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-  ];
-}
-
-function oklabToRgb(color) {
-  const labL = color[0];
-  const labA = color[1];
-  const labB = color[2];
-  const l = (labL + 0.3963377774 * labA + 0.2158037573 * labB) ** 3;
-  const m = (labL - 0.1055613458 * labA - 0.0638541728 * labB) ** 3;
-  const s = (labL - 0.0894841775 * labA - 1.291485548 * labB) ** 3;
-  const lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-  return [linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb)];
-}
-
-function clampUnit(value) {
-  return Math.min(1, Math.max(0, value));
-}
-
-function srgbToDisplayP3([red, green, blue]) {
-  const r = toLinear(red);
-  const g = toLinear(green);
-  const b = toLinear(blue);
-  return [
-    toGamma(0.8224621 * r + 0.177538 * g),
-    toGamma(0.0331941 * r + 0.9668058 * g),
-    toGamma(0.0170827 * r + 0.0723974 * g + 0.9105199 * b),
-  ];
-}
-
-function displayP3ToSrgb([red, green, blue]) {
-  const r = toLinear(red);
-  const g = toLinear(green);
-  const b = toLinear(blue);
-  return [
-    toGamma(1.2249401 * r - 0.2249404 * g),
-    toGamma(-0.0420569 * r + 1.0420571 * g),
-    toGamma(-0.0196376 * r - 0.0786361 * g + 1.0982735 * b),
-  ];
-}
-
-function displayP3Luminance([r, g, b]) {
-  return (
-    0.2289746 * toLinear(r) + 0.6917385 * toLinear(g) + 0.0792869 * toLinear(b)
-  );
-}
-
-function unitHue(r, g, b) {
-  const max = Math.max(r, g, b);
-  const delta = max - Math.min(r, g, b);
-  if (delta <= 0.00001) {
-    return 0;
-  }
-  let hue;
-  if (max === r) {
-    hue = ((g - b) / delta) % 6;
-  } else if (max === g) {
-    hue = (b - r) / delta + 2;
-  } else {
-    hue = (r - g) / delta + 4;
-  }
-  hue /= 6;
-  return hue < 0 ? hue + 1 : hue;
-}
-
-function pureHue(hue) {
-  const sector = Math.floor(hue * 6);
-  const f = hue * 6 - sector;
-  return [
-    [1, f, 0],
-    [1 - f, 1, 0],
-    [0, 1, f],
-    [0, 1 - f, 1],
-    [f, 0, 1],
-    [1, 0, 1 - f],
-  ][((sector % 6) + 6) % 6];
-}
-
-function unitRgbToHsl([r, g, b]) {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  const lightness = (max + min) / 2;
-  if (delta <= 0.00001) {
-    return [0, 0, lightness];
-  }
-  const saturation =
-    lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
-  return [unitHue(r, g, b), saturation, lightness];
-}
-
-function unitHslToRgb(hue, saturation, lightness) {
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-  if (chroma <= 0) {
-    return [lightness, lightness, lightness];
-  }
-  const floor = lightness - chroma / 2;
-  return pureHue(hue).map(channel => floor + channel * chroma);
-}
-
-function shadedDarkTone(rgb) {
-  const p3 = srgbToDisplayP3(rgb.map(channel => channel / 255));
-  const [hue, saturation, initialLightness] = unitRgbToHsl(p3);
-  let lightness = initialLightness;
-  const luminanceAt = value =>
-    displayP3Luminance(unitHslToRgb(hue, saturation, value));
-  if (luminanceAt(lightness) > kShadedDarkLuminance) {
-    let low = 0;
-    let high = lightness;
-    for (let i = 0; i < 40; i++) {
-      const middle = (low + high) / 2;
-      if (luminanceAt(middle) < kShadedDarkLuminance) {
-        low = middle;
-      } else {
-        high = middle;
-      }
-    }
-    lightness = (low + high) / 2;
-  }
-  return displayP3ToSrgb(unitHslToRgb(hue, saturation, lightness)).map(
-    channel => Math.round(clampUnit(channel) * 255)
-  );
-}
-
-function parseSinePath(pathStr) {
-  const points = [];
-  const commands = pathStr.match(/[MCL]\s*[\d\s.\-,]+/g);
-  if (!commands) {
-    return points;
-  }
-
-  commands.forEach(command => {
-    const type = command.charAt(0);
-    const coordsStr = command.slice(1).trim();
-    const coords = coordsStr.split(/[\s,]+/).map(Number);
-
-    switch (type) {
-      case "M":
-        points.push({ x: coords[0], y: coords[1], type: "M" });
-        break;
-      case "C":
-        if (coords.length >= 6 && coords.length % 6 === 0) {
-          for (let i = 0; i < coords.length; i += 6) {
-            points.push({
-              x1: coords[i],
-              y1: coords[i + 1],
-              x2: coords[i + 2],
-              y2: coords[i + 3],
-              x: coords[i + 4],
-              y: coords[i + 5],
-              type: "C",
-            });
-          }
-        }
-        break;
-      case "L":
-        points.push({ x: coords[0], y: coords[1], type: "L" });
-        break;
-    }
-  });
-  return points;
-}
 
 const lazy = {};
 
@@ -297,9 +77,6 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   );
 
   #linePath = `M 51.373 27.395 L 367.037 27.395`;
-  #sinePath = `M 51.373 27.395 C 60.14 -8.503 68.906 -8.503 77.671 27.395 C 86.438 63.293 95.205 63.293 103.971 27.395 C 112.738 -8.503 121.504 -8.503 130.271 27.395 C 139.037 63.293 147.803 63.293 156.57 27.395 C 165.335 -8.503 174.101 -8.503 182.868 27.395 C 191.634 63.293 200.4 63.293 209.167 27.395 C 217.933 -8.503 226.7 -8.503 235.467 27.395 C 244.233 63.293 252.999 63.293 261.765 27.395 C 270.531 -8.503 279.297 -8.503 288.064 27.395 C 296.83 63.293 305.596 63.293 314.363 27.395 C 323.13 -8.503 331.896 -8.503 340.662 27.395 M 314.438 27.395 C 323.204 -8.503 331.97 -8.503 340.737 27.395 C 349.503 63.293 358.27 63.293 367.037 27.395`;
-
-  #sinePoints = parseSinePath(this.#sinePath);
 
   #colorPage = 0;
   #gradientsCache = new Map();
@@ -796,42 +573,11 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
    * @returns  {Array}           The RGB representation
    */
   hslToRgb(h, s, l) {
-    const { round } = Math;
-    let r, g, b;
-
-    if (s === 0) {
-      r = g = b = l; // achromatic
-    } else {
-      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-      const p = 2 * l - q;
-      r = this.hueToRgb(p, q, h + 1 / 3);
-      g = this.hueToRgb(p, q, h);
-      b = this.hueToRgb(p, q, h - 1 / 3);
-    }
-
-    return [round(r * 255), round(g * 255), round(b * 255)];
+    return zenRust("gradientHslToRgb", { h, s, l });
   }
 
   rgbToHsl(r, g, b) {
-    r /= 255;
-    g /= 255;
-    b /= 255;
-    let max = Math.max(r, g, b);
-    let min = Math.min(r, g, b);
-    let d = max - min;
-    let h;
-    if (d === 0) {
-      h = 0;
-    } else if (max === r) {
-      h = ((g - b) / d) % 6;
-    } else if (max === g) {
-      h = (b - r) / d + 2;
-    } else if (max === b) {
-      h = (r - g) / d + 4;
-    }
-    let l = (min + max) / 2;
-    let s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-    return [h * 60, s, l];
+    return zenRust("gradientRgbToHsl", { r, g, b });
   }
 
   hueToRgb(p, q, t) {
@@ -854,24 +600,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   calculateInitialPosition([r, g, b]) {
-    // This function is called before the picker is even rendered, so we hard code the dimensions
-    // important: If any sort of sizing is changed, make sure changes are reflected here
-    const padding = 0;
-    const rect = {
-      width: 364 + padding * 2,
-      height: 364 + padding * 2,
-    };
-    const centerX = rect.width / 2;
-    const centerY = rect.height / 2;
-    const radius = (rect.width - padding) / 2;
-    const [hue, saturation] = this.rgbToHsl(r, g, b);
-    const angle = (hue / 360) * 2 * Math.PI; // Convert to radians
-    const normalizedSaturation = saturation / 100; // Convert to [0, 1]
-    const x =
-      centerX + radius * normalizedSaturation * Math.cos(angle) - padding;
-    const y =
-      centerY + radius * normalizedSaturation * Math.sin(angle) - padding;
-    return { x, y };
+    return zenRust("gradientInitialPosition", { rgb: [r, g, b] });
   }
 
   getColorFromPosition(x, y, type = undefined) {
@@ -922,19 +651,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   hsbToRgb(hue, saturation, brightness) {
-    const c = brightness * saturation;
-    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
-    const m = brightness - c;
-    const sector = Math.floor((((hue % 360) + 360) % 360) / 60) % 6;
-    const [r, g, b] = [
-      [c, x, 0],
-      [x, c, 0],
-      [0, c, x],
-      [0, x, c],
-      [x, 0, c],
-      [c, 0, x],
-    ][sector];
-    return [r + m, g + m, b + m].map(v => Math.round(v * 255));
+    return zenRust("gradientHsbToRgb", { hue, saturation, brightness });
   }
 
   getJSONPos(x, y) {
@@ -1682,79 +1399,33 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return kMaxUnderlayMix * this.layerIntensity ** 2;
   }
 
-  // The underlay is white in a light theme and near black in a dark one, so
-  // this lightens or deepens the colour, whichever direction moves it away
-  // from the text that sits on it.
-  #withUnderlay(rgb) {
-    const mix = this.underlayMix;
-    if (!mix) {
-      return rgb;
-    }
-    const underlay = this.underlay;
-    return rgb.map((channel, i) => channel * (1 - mix) + underlay[i] * mix);
-  }
-
-  #compositeExact(rgb, alpha) {
-    const underlay = this.underlay;
-    return rgb.map((channel, i) => channel * alpha + underlay[i] * (1 - alpha));
+  #gradientContext() {
+    return {
+      isDarkMode: this.isDarkMode,
+      canBeTransparent: this.canBeTransparent,
+      allowTransparencyOnSidebar: this.#allowTransparencyOnSidebar,
+      currentOpacity: this.currentOpacity,
+      minOpacity: lazy.MIN_OPACITY,
+      maxOpacity: lazy.MAX_OPACITY,
+      darkModeBias: parseFloat(this.darkModeBias) || 0,
+      useSystemColors: Services.prefs.getBoolPref(
+        "zen.theme.use-system-colors",
+        false
+      ),
+      platform: AppConstants.platform,
+    };
   }
 
   mixInLinear(rgb1, rgb2, t) {
-    return rgb1.map((v, i) =>
-      linearToSrgb(
-        srgbToLinear(v) + (srgbToLinear(rgb2[i]) - srgbToLinear(v)) * t
-      )
-    );
+    return zenRust("gradientMixLinear", { rgb1, rgb2, t });
   }
 
   mixBase(rgb1, rgb2, t, via = null) {
-    const lab1 = rgbToOklab(rgb1);
-    const lab2 = rgbToOklab(rgb2);
-    const plain = lab1.map((v, i) => v + (lab2[i] - v) * t);
-    const [c1, c2] = [
-      Math.hypot(lab1[1], lab1[2]),
-      Math.hypot(lab2[1], lab2[2]),
-    ];
-    const [h1, h2] = [
-      Math.atan2(lab1[2], lab1[1]),
-      Math.atan2(lab2[2], lab2[1]),
-    ];
-    const wrap = angle => {
-      while (angle > Math.PI) {
-        angle -= 2 * Math.PI;
-      }
-      while (angle < -Math.PI) {
-        angle += 2 * Math.PI;
-      }
-      return angle;
-    };
-    let dh = wrap(h2 - h1);
-    const labVia = via && rgbToOklab(via);
-    if (labVia && Math.hypot(labVia[1], labVia[2]) > 1e-4) {
-      const toVia = wrap(Math.atan2(labVia[2], labVia[1]) - h1);
-      const onShortArc =
-        dh >= 0 ? toVia >= 0 && toVia <= dh : toVia <= 0 && toVia >= dh;
-      if (!onShortArc) {
-        dh -= Math.sign(dh || 1) * 2 * Math.PI;
-      }
-    }
-    // Ease the hue so the gradient lingers near both end hues and crosses the
-    // ones in between more quickly, keeping them a tint rather than a band.
-    const smooth = t * t * (3 - 2 * t);
-    const eased = t + (smooth - t) * kGradientHueEase;
-    // A colour with no chroma has no hue of its own, so follow the other one.
-    const hue = c1 < 1e-4 ? h2 : c2 < 1e-4 ? h1 : h1 + dh * eased;
-    const chroma = c1 + (c2 - c1) * t;
-    const vivid = [plain[0], chroma * Math.cos(hue), chroma * Math.sin(hue)];
-    return oklabToRgb(
-      plain.map((v, i) => v + (vivid[i] - v) * kGradientChroma)
-    );
+    return zenRust("gradientMixBase", { rgb1, rgb2, t, via: via ?? null });
   }
 
   mixInOklab(rgb1, rgb2, t) {
-    const lab1 = rgbToOklab(rgb1);
-    const lab2 = rgbToOklab(rgb2);
-    return oklabToRgb(lab1.map((v, i) => v + (lab2[i] - v) * t));
+    return zenRust("gradientMixOklab", { rgb1, rgb2, t });
   }
 
   #colorToRGB(color) {
@@ -1765,245 +1436,39 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return rgba ? [rgba.r, rgba.g, rgba.b] : [0, 0, 0];
   }
 
-  #isTranslucent(forToolbar = false) {
-    return forToolbar
-      ? this.#allowTransparencyOnSidebar
-      : this.canBeTransparent;
-  }
-
-  #paint(rgb, forToolbar = false) {
-    return this.#compositeExact(
-      this.#withUnderlay(rgb),
-      this.#paintAlpha(forToolbar)
-    );
-  }
-
-  #paintAlpha(forToolbar = false) {
-    return this.#isTranslucent(forToolbar)
-      ? this.translucentLayerAlpha
-      : this.layerAlpha;
-  }
-
-  #colorStop(rgb, forToolbar = false, alphaScale = 1) {
-    const [r, g, b] = this.compositeOverUnderlay(
-      this.#withUnderlay(rgb),
-      this.#paintAlpha(forToolbar)
-    );
-    if (this.#isTranslucent(forToolbar)) {
-      const alpha = this.windowAlpha * alphaScale;
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-    return alphaScale === 1
-      ? `rgb(${r}, ${g}, ${b})`
-      : `rgba(${r}, ${g}, ${b}, ${alphaScale})`;
-  }
-
-  #baseMixAt(u, v) {
-    const tan = 1 / kOverlayReferenceAspect;
-    const dx = Math.min(1, 1 / tan);
-    const dy = Math.min(1, tan);
-    const ax = 0.5 - dx / 2;
-    const ay = 0.5 - dy / 2;
-    const t = Math.min(
-      1,
-      Math.max(0, ((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy))
-    );
-    return Math.min(
-      1,
-      Math.max(
-        0,
-        (t - kBaseGradientStart) / (kBaseGradientEnd - kBaseGradientStart)
-      )
-    );
-  }
-
-  #overlayLayers(rgbs, forToolbar = false) {
-    const layers = [];
-    const width = `round(up, var(--zen-gradient-width) / ${kOverlayStrips}, 1px)`;
-    for (let i = 0; i < kOverlayStrips; i++) {
-      const u = (i + 0.5) / kOverlayStrips;
-      const stops = [`transparent ${kOverlayStart * 100}%`];
-      for (let j = 1; j < kGradientStops; j++) {
-        const t = j / (kGradientStops - 1);
-        const v = kOverlayStart + t * (kOverlayEnd - kOverlayStart);
-        const base = this.mixBase(
-          rgbs[0],
-          rgbs[1],
-          this.#baseMixAt(u, v),
-          rgbs[2]
-        );
-        const [color, alpha] = this.#solveOverlayStop(
-          base,
-          rgbs[2],
-          t,
-          forToolbar
-        );
-        stops.push(
-          `${this.#paintedStop(color, alpha, forToolbar)} ${(v * 100).toFixed(1)}%`
-        );
-      }
-      layers.push(
-        `linear-gradient(${kOverlayAngle}deg, ${stops.join(", ")}) calc(${i} * ${width}) 0 / ${width} 100% no-repeat`
-      );
-    }
-    return layers;
-  }
-
-  #solveOverlayStop(base, overlay, t, forToolbar = false) {
-    const under = this.#paint(base, forToolbar);
-    const target = this.#paint(
-      this.mixInLinear(base, overlay, t * kOverlayMaxAlpha),
-      forToolbar
-    );
-    let alpha = t * kOverlayMaxAlpha;
-    for (let channel = 0; channel < 3; channel++) {
-      const u = under[channel];
-      const v = target[channel];
-      if (v < u && u > 0) {
-        alpha = Math.max(alpha, (u - v) / u);
-      } else if (v > u && u < 255) {
-        alpha = Math.max(alpha, (v - u) / (255 - u));
-      }
-    }
-    alpha = Math.min(1, alpha);
-    const color = target.map((v, channel) =>
-      Math.min(255, Math.max(0, (v - under[channel] * (1 - alpha)) / alpha))
-    );
-    return [color, alpha];
-  }
-
-  #paintedStop(rgb, alpha, forToolbar) {
-    const [r, g, b] = rgb.map(v => v.toFixed(2));
-    const value = this.#isTranslucent(forToolbar)
-      ? this.windowAlpha * alpha
-      : alpha;
-    return `rgba(${r}, ${g}, ${b}, ${value.toFixed(4)})`;
-  }
-
-  #getSingleRGBColor(color, forToolbar = false) {
-    // A custom colour is painted exactly as picked.
-    if (color.isCustom) {
-      return color.c;
-    }
-    return this.#colorStop(this.#colorToRGB(color), forToolbar);
-  }
-
-  luminance([r, g, b]) {
-    // These magic numbers are extracted from the wikipedia article on relative luminance
-    // https://en.wikipedia.org/wiki/Relative_luminance
-    var a = [r, g, b].map(v => {
-      v /= 255;
-      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    });
-    return a[0] * 0.2126 + a[1] * 0.7152 + a[2] * 0.0722;
+  luminance(rgb) {
+    return zenRust("gradientLuminance", { rgb });
   }
 
   contrastRatio(rgb1, rgb2) {
-    const lum1 = this.luminance(rgb1);
-    const lum2 = this.luminance(rgb2);
-    const brightest = Math.max(lum1, lum2);
-    const darkest = Math.min(lum1, lum2);
-    return (brightest + 0.05) / (darkest + 0.05);
+    return zenRust("gradientContrastRatio", { rgb1, rgb2 });
   }
 
   blendColors(rgb1, rgb2, percentage) {
-    const p = percentage / 100;
-    return [
-      Math.round(rgb1[0] * p + rgb2[0] * (1 - p)),
-      Math.round(rgb1[1] * p + rgb2[1] * (1 - p)),
-      Math.round(rgb1[2] * p + rgb2[2] * (1 - p)),
-    ];
+    return zenRust("gradientBlendColors", { rgb1, rgb2, percentage });
   }
 
   getGradient(colors, forToolbar = false) {
     const themedColors = this.themedColors(colors);
     this.useAlgo = themedColors[0]?.algorithm ?? "";
     this.#currentLightness = themedColors[0]?.lightness ?? 50;
-
-    if (themedColors.length === 0) {
-      const getBrowserBg = () => {
-        if (this.canBeTransparent) {
-          if (this.isDarkMode) {
-            return "rgba(0, 0, 0, 0.4)";
-          }
-          // On macOS (vibrancy) and Windows (Mica) a transparent light background
-          // sits over a compositor material that keeps UI text readable. Linux has no
-          // such material when zen.widget.linux.transparency is enabled, so a fully
-          // transparent light theme leaves dark UI text unreadable (gh-15334).
-          return AppConstants.platform === "linux"
-            ? "rgba(255, 255, 255, 0.4)"
-            : "transparent";
-        }
-        return this.isDarkMode ? "#131313" : "#e9e9e9";
-      };
-      return forToolbar ? this.getToolbarModifiedBase() : getBrowserBg();
-    } else if (themedColors.length === 1) {
-      return this.#getSingleRGBColor(themedColors[0], forToolbar);
-    }
-    if (themedColors.find(color => color.isCustom)) {
-      const stops = themedColors.map((color, index) => {
-        const position = (index / (themedColors.length - 1)) * 100;
-        return `${this.#getSingleRGBColor(color, forToolbar)} ${position}%`;
-      });
-      return `linear-gradient(${kCustomGradientAngle}deg, ${stops.join(", ")})`;
-    }
-    const ordered = [...themedColors].sort(
-      (a, b) => (b.isPrimary ? 1 : 0) - (a.isPrimary ? 1 : 0)
-    );
-    const rgbs = ordered.map(color => this.#colorToRGB(color));
-    const baseStops = [];
-    for (let i = 0; i < kGradientStops; i++) {
-      const position = i / (kGradientStops - 1);
-      const color = this.#colorStop(
-        this.mixBase(
-          rgbs[0],
-          rgbs[1],
-          Math.min(
-            1,
-            Math.max(
-              0,
-              (position - kBaseGradientStart) /
-                (kBaseGradientEnd - kBaseGradientStart)
-            )
-          ),
-          rgbs[2]
-        ),
-        forToolbar
-      );
-      baseStops.push(
-        `${color} calc(var(--zen-gradient-base-start) + ${position} * var(--zen-gradient-base-span))`
-      );
-    }
-    const layers = [
-      `linear-gradient(var(--zen-gradient-base-angle), ${baseStops.join(", ")}) 0 0 / 100% 100% no-repeat`,
-    ];
-    if (rgbs.length > 2) {
-      layers.unshift(...this.#overlayLayers(rgbs, forToolbar));
-    }
-    return layers.join(", ");
+    return zenRust("gradientBuild", {
+      colors: themedColors.map(color => ({
+        isCustom: !!color.isCustom,
+        isPrimary: !!color.isPrimary,
+        custom: color.isCustom ? color.c : null,
+        rgb: color.isCustom ? null : this.#colorToRGB(color),
+      })),
+      forToolbar,
+      ctx: this.#gradientContext(),
+    });
   }
 
   shouldBeDarkMode(accentColor) {
-    if (Services.prefs.getBoolPref("zen.theme.use-system-colors")) {
-      return this.isDarkMode;
-    }
-
-    const bg = this.canBeTransparent
-      ? accentColor
-      : this.compositeOverUnderlay(accentColor);
-    const titles = this.titleColors(accentColor);
-    const bias = this.canBeTransparent ? parseFloat(this.darkModeBias) || 0 : 0;
-    const darkText = this.blendColors(titles.dark, bg, kTextOpacity * 100);
-    const lightText = this.blendColors(
-      titles.light,
-      bg,
-      (kTextOpacity - bias) * 100
-    );
-
-    const darkContrast = this.contrastRatio(bg, darkText);
-    const lightContrast = this.contrastRatio(bg, lightText);
-
-    return darkContrast > lightContrast;
+    return zenRust("gradientShouldBeDark", {
+      accent: accentColor,
+      ctx: this.#gradientContext(),
+    });
   }
 
   static getTheme(
@@ -2072,55 +1537,28 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   hexToRgb(hex) {
-    if (hex.startsWith("#")) {
-      hex = hex.substring(1);
-    }
-    if (hex.length === 3) {
-      hex = hex
-        .split("")
-        .map(char => char + char)
-        .join("");
-    }
-    return [
-      parseInt(hex.substring(0, 2), 16),
-      parseInt(hex.substring(2, 4), 16),
-      parseInt(hex.substring(4, 6), 16),
-    ];
+    return zenRust("gradientHexToRgb", { hex });
   }
 
   getAccentColorForUI(accentColor, isDarkMode) {
-    let [r, g, b] = accentColor;
-    if (isDarkMode) {
-      return `rgb(${r}, ${g}, ${b})`;
-    }
-    // gh-15142: Special case for grayscale colors
-    if (r == g && g == b) {
-      return `rgb(${r}, ${g}, ${b})`;
-    }
-    const [h, s, l] = this.rgbToHsl(...accentColor);
-    const saturation = Math.min(1, s + 0.3);
-    const targetLightness = this.isDarkMode ? 0.62 : 0.42;
-    const lightness = l * 0.4 + targetLightness * 0.6;
-    [r, g, b] = this.hslToRgb(h / 360, saturation, lightness);
-    return `rgb(${r}, ${g}, ${b})`;
+    return zenRust("gradientAccentColor", {
+      accent: accentColor,
+      isDarkMode,
+      windowIsDark: this.isDarkMode,
+    });
   }
 
   titleColors(accentColor) {
-    return {
-      light: this.blendColors(accentColor, [0, 0, 0], kTextTint * 100),
-      dark: this.blendColors(accentColor, [255, 255, 255], kTextTint * 100),
-    };
+    return zenRust("gradientTitleColors", { accent: accentColor });
   }
 
   // The toolbar text colour as a style map, for the window, space elements
   // and library previews alike.
   toolbarTextStyles(accentColor, isDarkMode) {
-    const titles = this.titleColors(accentColor);
-    const [r, g, b] = isDarkMode ? titles.dark : titles.light;
-    return {
-      "--toolbox-textcolor": `rgba(${r}, ${g}, ${b}, ${kTextOpacity})`,
-      "--zen-theme-shaded-dark": `rgb(${shadedDarkTone(accentColor).join(", ")})`,
-    };
+    return zenRust("gradientToolbarTextStyles", {
+      accent: accentColor,
+      isDarkMode,
+    });
   }
 
   getMostDominantColor(allColors) {
@@ -2528,15 +1966,10 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   getPrimaryColor(colors) {
-    const primaryColor = colors.find(color => color.isPrimary);
-    if (primaryColor) {
-      return primaryColor.c;
-    }
-    if (colors.length === 0) {
-      return undefined;
-    }
-    // Get the middle color
-    return colors[Math.floor(colors.length / 2)].c;
+    const index = zenRust("gradientPrimaryColorIndex", {
+      isPrimary: colors.map(color => Boolean(color?.isPrimary)),
+    });
+    return index === null ? undefined : colors[index].c;
   }
 
   recalculateDots(colors) {
@@ -2652,40 +2085,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   #interpolateWavePath(progress) {
-    const linePath = this.#linePath;
-    const sinePath = this.#sinePath;
-    const referenceY = 27.3;
-    if (this.#sinePoints.length === 0) {
-      return progress < 0.5 ? linePath : sinePath;
-    }
-    if (progress <= 0.001) {
-      return linePath;
-    }
-    if (progress >= 0.999) {
-      return sinePath;
-    }
-    const t = progress;
-    let newPathData = "";
-    this.#sinePoints.forEach(p => {
-      switch (p.type) {
-        case "M": {
-          const interpolatedY = referenceY + (p.y - referenceY) * t;
-          newPathData += `M ${p.x} ${interpolatedY} `;
-          break;
-        }
-        case "C": {
-          const y1 = referenceY + (p.y1 - referenceY) * t;
-          const y2 = referenceY + (p.y2 - referenceY) * t;
-          const y = referenceY + (p.y - referenceY) * t;
-          newPathData += `C ${p.x1} ${y1} ${p.x2} ${y2} ${p.x} ${y} `;
-          break;
-        }
-        case "L":
-          newPathData += `L ${p.x} ${p.y} `;
-          break;
-      }
-    });
-    return newPathData.trim();
+    return zenRust("gradientInterpolateWavePath", { progress });
   }
 
   invalidateGradientCache(uuid) {
@@ -2708,6 +2108,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
       theme,
       this.isDarkMode,
       colors.length ? null : this.getNativeAccentColor(),
+      this.canBeTransparent,
     ]);
   }
 

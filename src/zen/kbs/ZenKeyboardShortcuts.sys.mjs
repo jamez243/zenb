@@ -3,6 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -44,66 +45,6 @@ export const CONFLICT_ZEN = "zen";
 export const CONFLICT_WEBSITE = "website";
 export const CONFLICT_ASK = "ask";
 const CONFLICT_VALUES = [CONFLICT_ZEN, CONFLICT_WEBSITE, CONFLICT_ASK];
-
-const CONFLICT_DEFAULT_BY_ID = new Map(
-  Object.entries({
-    [CONFLICT_ZEN]: [
-      "zen-copy-url",
-      "zen-copy-url-markdown",
-      "key_newNavigator",
-      "key_newNavigatorTab",
-      "key_privatebrowsing",
-      "key_close",
-      "key_closeWindow",
-      "key_restoreLastClosedTabOrWindowOrSession",
-      "goBackKb",
-      "goForwardKb",
-      "goBackKb2",
-      "goForwardKb2",
-      "focusURLBar",
-      "focusURLBar2",
-      "key_minimizeWindow",
-      "key_hideThisAppCmdMac",
-      "key_quitApplication",
-    ],
-    [CONFLICT_WEBSITE]: [
-      "key_find",
-      "key_findAgain",
-      "key_findPrevious",
-      "key_findAgain2",
-      "key_findPrevious2",
-      "key_findSelection",
-      "key_selectAll",
-      "key_reload",
-      "key_reload_skip_cache",
-      "key_reload2",
-      "key_reload_skip_cache2",
-      "key_stop",
-      "key_stop_mac",
-      "key_fullZoomReduce",
-      "key_fullZoomEnlarge",
-      "key_fullZoomReset",
-      "key_savePage",
-      "key_openDownloads",
-      "showAllHistoryKb",
-      "key_gotoHistory",
-      "key_toggleReaderMode",
-      "viewBookmarksSidebarKb",
-      "addBookmarkAsKb",
-      "key_search",
-      "key_search2",
-      "key_viewInfo",
-      "key_viewSource",
-      "printKb",
-      "key_preferences",
-      "key_hideOtherAppsCmdMac",
-      "zen-workspace-forward",
-      "zen-workspace-backward",
-      "zen-close-all-unpinned-tabs",
-      "zen-library-toggle",
-    ],
-  }).flatMap(([value, ids]) => ids.map(id => [id, value]))
-);
 
 /**
  * Zen's own shortcuts, grouped the way about:keyboard shows them.
@@ -168,32 +109,10 @@ const ZEN_KEY_CATEGORIES = [
  * @returns {string}
  */
 function normalizeModifiers(names) {
-  const isMac = AppConstants.platform == "macosx";
-  const out = new Set();
-  for (let name of names) {
-    name = name.trim().toLowerCase();
-    switch (name) {
-      case "ctrl":
-      case "control":
-        out.add(isMac ? "control" : "accel");
-        break;
-      case "accel":
-        out.add("accel");
-        break;
-      case "meta":
-        if (isMac) {
-          out.add("accel");
-        } else if (AppConstants.platform != "win") {
-          out.add("meta");
-        }
-        break;
-      case "alt":
-      case "shift":
-        out.add(name);
-        break;
-    }
-  }
-  return [...out].sort().join(",");
+  return zenRust("kbsNormalizeModifiers", {
+    names,
+    platform: AppConstants.platform,
+  });
 }
 
 /**
@@ -205,17 +124,12 @@ function normalizeModifiers(names) {
  * @param {string} keycode
  */
 function bindingFrom(modifierNames, key, keycode) {
-  const binding = {};
-  const modifiers = normalizeModifiers(modifierNames);
-  if (modifiers) {
-    binding.modifiers = modifiers;
-  }
-  if (keycode) {
-    binding.keycode = keycode.toUpperCase();
-  } else if (key) {
-    binding.key = key.toUpperCase();
-  }
-  return binding;
+  return zenRust("kbsBindingFrom", {
+    names: modifierNames,
+    key: key || null,
+    keycode: keycode || null,
+    platform: AppConstants.platform,
+  });
 }
 
 function bindingFromLegacy({ key, keycode, modifiers }) {
@@ -230,12 +144,11 @@ function bindingFromAttributes(modifiers, key, keycode) {
 }
 
 function sameBinding(a, b) {
-  return (
-    normalizeModifiers(a.modifiers?.split(",") ?? []) ==
-      normalizeModifiers(b.modifiers?.split(",") ?? []) &&
-    (a.key ?? "").toUpperCase() == (b.key ?? "").toUpperCase() &&
-    (a.keycode ?? "").toUpperCase() == (b.keycode ?? "").toUpperCase()
-  );
+  return zenRust("kbsSameBinding", {
+    a,
+    b,
+    platform: AppConstants.platform,
+  });
 }
 
 /**
@@ -367,7 +280,7 @@ class nsZenKeyboardShortcuts {
    * @returns {string} CONFLICT_ZEN, CONFLICT_WEBSITE or CONFLICT_ASK.
    */
   getDefaultConflict(id) {
-    return CONFLICT_DEFAULT_BY_ID.get(id) ?? CONFLICT_ASK;
+    return zenRust("kbsDefaultConflict", { id });
   }
 
   setConflict(id, value) {
@@ -386,7 +299,7 @@ class nsZenKeyboardShortcuts {
    * @param {Window} window
    */
   #applyDefaultConflicts(window) {
-    for (const [id, value] of CONFLICT_DEFAULT_BY_ID) {
+    for (const [id, value] of zenRust("kbsDefaultConflicts")) {
       window.document
         .getElementById(id)
         ?.setAttribute("zen-website-conflict-default", value);

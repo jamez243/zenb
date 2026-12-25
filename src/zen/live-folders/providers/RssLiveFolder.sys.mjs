@@ -3,6 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import { nsZenLiveFolderProvider } from "resource:///modules/zen/ZenLiveFolder.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const DUBLIN_CORE_NS = "http://purl.org/dc/elements/1.1/";
 
@@ -37,7 +38,7 @@ export class nsRssLiveFolderProvider extends nsZenLiveFolderProvider {
       // An error page (or anything else that isn't a feed) is a failed fetch,
       // not an empty feed. Otherwise every tab in the folder gets closed.
       const root = doc.documentElement?.localName;
-      if (root !== "rss" && root !== "feed" && root !== "RDF") {
+      if (!zenRust("rssValidRoot", { localName: root ?? null })) {
         return "zen-live-folder-failed-fetch";
       }
 
@@ -47,50 +48,43 @@ export class nsRssLiveFolderProvider extends nsZenLiveFolderProvider {
       const selector = isAtom ? "entry" : "item";
       const elements = doc.querySelectorAll(selector);
 
-      const items = Array.from(elements)
-        .map(item => {
-          const title = item.querySelector("title")?.textContent || "";
+      const candidates = Array.from(elements).map(item => {
+        const title = item.querySelector("title")?.textContent || "";
 
-          const linkNode = item.querySelector("link");
-          const url =
-            isAtom && linkNode
-              ? linkNode.getAttribute("href")
-              : linkNode?.textContent || "";
+        const linkNode = item.querySelector("link");
+        const url =
+          isAtom && linkNode
+            ? linkNode.getAttribute("href")
+            : linkNode?.textContent || "";
 
-          const guid = item.querySelector(isAtom ? "id" : "guid")?.textContent;
-          const id = guid || url;
+        const guid = item.querySelector(isAtom ? "id" : "guid")?.textContent;
+        const id = guid || url;
 
-          let dateStr = item.querySelector(
-            isAtom ? "updated" : "pubDate"
-          )?.textContent;
-          if (!dateStr && root === "RDF") {
-            dateStr = item.getElementsByTagNameNS(DUBLIN_CORE_NS, "date")[0]
-              ?.textContent;
-          }
-          const date = dateStr ? new Date(dateStr) : null;
+        let dateStr = item.querySelector(
+          isAtom ? "updated" : "pubDate"
+        )?.textContent;
+        if (!dateStr && root === "RDF") {
+          dateStr = item.getElementsByTagNameNS(DUBLIN_CORE_NS, "date")[0]
+            ?.textContent;
+        }
+        const date = dateStr ? new Date(dateStr) : null;
 
-          return { title, url, id, date };
-        })
-        .filter(item => {
-          if (!item.url || !item.date) {
-            return false;
-          }
-          try {
-            const parsed = Services.io.newURI(item.url);
-            if (parsed.scheme !== "http" && parsed.scheme !== "https") {
-              return false;
-            }
-          } catch {
-            return false;
-          }
-          if (!this.state.timeRange) {
-            return true;
-          }
-          return (
-            !isNaN(item.date.getTime()) && item.date.getTime() >= cutoffTime
-          );
-        })
-        .slice(0, this.state.maxItems);
+        return { title, url, id, date };
+      });
+      const survivingIndices = zenRust("rssFilterItems", {
+        items: candidates.map(item => {
+          const ms = item.date ? item.date.getTime() : NaN;
+          return {
+            url: item.url || "",
+            hasDate: Boolean(item.date),
+            dateMs: Number.isFinite(ms) ? ms : null,
+          };
+        }),
+        timeRange: Number(this.state.timeRange) || 0,
+        cutoffTime,
+        maxItems: Math.max(0, Number(this.state.maxItems) || 0),
+      });
+      const items = survivingIndices.map(index => candidates[index]);
       for (let item of items) {
         if (item.url) {
           try {
@@ -112,80 +106,11 @@ export class nsRssLiveFolderProvider extends nsZenLiveFolderProvider {
     }
   }
 
-  _buildRadioOption({ key, value, l10nId, l10nArgs }) {
-    return {
-      type: "radio",
-      key,
-      value,
-      l10nId,
-      l10nArgs,
-      checked: this.state[key] === value,
-    };
-  }
-
-  _buildItemLimitOptions() {
-    const entries = [5, 10, 25, 50];
-    return entries.map(entry => {
-      return this._buildRadioOption({
-        key: "maxItems",
-        value: entry,
-        l10nId: "zen-live-folder-rss-option-item-limit-num",
-        l10nArgs: { limit: entry },
-      });
-    });
-  }
-
-  _buildTimeRangeOptions() {
-    const HOUR_MS = 60 * 60 * 1000;
-    const DAY_MS = 24 * HOUR_MS;
-
-    const entries = [
-      { hours: 1, ms: 1 * HOUR_MS },
-      { hours: 6, ms: 6 * HOUR_MS },
-      { hours: 12, ms: 12 * HOUR_MS },
-      { hours: 24, ms: 24 * HOUR_MS },
-      { days: 3, ms: 3 * DAY_MS },
-    ];
-
-    return [
-      this._buildRadioOption({
-        key: "timeRange",
-        value: 0,
-        l10nId: "zen-live-folder-time-range-all-time",
-      }),
-      { type: "separator" },
-      ...entries.map(entry => {
-        const isDays = "days" in entry;
-
-        return this._buildRadioOption({
-          key: "timeRange",
-          value: entry.ms,
-          l10nId: isDays
-            ? "zen-live-folder-time-range-days"
-            : "zen-live-folder-time-range-hours",
-          l10nArgs: isDays ? { days: entry.days } : { hours: entry.hours },
-        });
-      }),
-    ];
-  }
-
   get options() {
-    return [
-      {
-        l10nId: "zen-live-folder-rss-option-feed-url",
-        key: "feedURL",
-      },
-      {
-        l10nId: "zen-live-folder-rss-option-item-limit",
-        key: "maxItems",
-        options: this._buildItemLimitOptions(),
-      },
-      {
-        l10nId: "zen-live-folder-rss-option-time-range",
-        key: "timeRange",
-        options: this._buildTimeRangeOptions(),
-      },
-    ];
+    return zenRust("rssOptions", {
+      maxItems: Number(this.state.maxItems) || 0,
+      timeRange: Number(this.state.timeRange) || 0,
+    });
   }
 
   // static so it can be easily accessed by the manager without having to create the live folder first
@@ -255,11 +180,10 @@ export class nsRssLiveFolderProvider extends nsZenLiveFolderProvider {
 
     try {
       const raw = (input.value ?? "").trim();
-      const parsed = new URL(raw);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      if (!zenRust("rssIsHttpUrl", { url: raw })) {
         throw new Error();
       }
-
+      const parsed = new URL(raw);
       return parsed.href;
     } catch {
       window.gZenUIManager.showToast("zen-live-folder-rss-invalid-url-title", {

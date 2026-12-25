@@ -2,37 +2,39 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-const ZEN_UPDATE_PREF = "zen.updates.last-version";
-const ZEN_BUILD_ID_PREF = "zen.updates.last-build-id";
-const ZEN_UPDATE_SHOW = "zen.updates.show-update-notification";
-const ZEN_UPDATE_NOTIFICATION_TIMEOUT_MS = 15000;
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
+const settings = zenRust("updateSettings");
 
 export default function checkForZenUpdates() {
   const version = Services.appinfo.version;
-  const lastVersion = Services.prefs.getStringPref(ZEN_UPDATE_PREF, "");
-  Services.prefs.setStringPref(ZEN_UPDATE_PREF, version);
+  const lastVersion = Services.prefs.getStringPref(settings.lastVersion, "");
+  Services.prefs.setStringPref(settings.lastVersion, version);
   if (
-    version === lastVersion ||
-    gZenUIManager.testingEnabled ||
-    !Services.prefs.getBoolPref(ZEN_UPDATE_SHOW, true)
+    !zenRust("showUpdate", {
+      version,
+      lastVersion,
+      testing: !!gZenUIManager.testingEnabled,
+      enabled: Services.prefs.getBoolPref(settings.enabled, true),
+    })
   ) {
     return;
   }
   const updateUrl = Services.prefs.getStringPref(
     "app.releaseNotesURL.prompt",
-    ""
+    "",
   );
   const { default: createSidebarNotification } = ChromeUtils.importESModule(
     "chrome://browser/content/zen-components/ZenSidebarNotification.mjs",
-    { global: "current" }
+    { global: "current" },
   );
   createSidebarNotification({
     headingL10nId: "zen-sidebar-notification-updated-heading",
-    autoHideMs: ZEN_UPDATE_NOTIFICATION_TIMEOUT_MS,
+    autoHideMs: settings.timeout,
     links: [
       {
         url: Services.urlFormatter.formatURL(
-          updateUrl.replace("%VERSION%", version)
+          updateUrl.replace("%VERSION%", version),
         ),
         l10nId: "zen-sidebar-notification-updated",
         special: true,
@@ -57,12 +59,12 @@ export default function checkForZenUpdates() {
 export async function createWindowUpdateAnimation() {
   const appID = Services.appinfo.appBuildID;
   if (
-    Services.prefs.getStringPref(ZEN_BUILD_ID_PREF, "") === appID ||
+    Services.prefs.getStringPref(settings.buildId, "") === appID ||
     gZenUIManager.testingEnabled
   ) {
     return;
   }
-  Services.prefs.setStringPref(ZEN_BUILD_ID_PREF, appID);
+  Services.prefs.setStringPref(settings.buildId, appID);
   await playWindowSweepAnimation();
 }
 
@@ -92,7 +94,7 @@ export async function playWindowSweepAnimation() {
         },
         {
           duration: 0.35,
-        }
+        },
       ),
       gZenUIManager.motion.animate(
         "#zen-update-animation-border",
@@ -102,7 +104,7 @@ export async function playWindowSweepAnimation() {
         {
           duration: 0.35,
           delay: 0.08,
-        }
+        },
       ),
     ]).then(() => {
       element.remove();

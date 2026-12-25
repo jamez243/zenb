@@ -3,6 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import { nsZenLiveFolderProvider } from "resource:///modules/zen/ZenLiveFolder.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -32,14 +33,25 @@ export class nsGithubLiveFolderProvider extends nsZenLiveFolderProvider {
     this.state.options.repoExcludes = new Set(state.options.repoExcludes ?? []);
   }
 
+  #queryInput() {
+    return {
+      folderType: this.state.type ?? null,
+      isJsonApi: Boolean(this.state.isJsonApi),
+      authorMe: this.state.options.authorMe ?? false,
+      assignedMe: this.state.options.assignedMe ?? true,
+      reviewRequested: this.state.options.reviewRequested ?? false,
+      includeDrafts: this.state.options.includeDrafts ?? true,
+      repoExcludes: Array.from(this.state.options.repoExcludes),
+    };
+  }
+
   async fetchItems() {
     try {
-      const hasAnyFilterEnabled =
-        (this.state.options.authorMe ?? false) ||
-        (this.state.options.assignedMe ?? true) ||
-        (this.state.options.reviewRequested ?? false);
+      const { hasAnyFilter } = zenRust("githubBuildQueries", {
+        input: this.#queryInput(),
+      });
 
-      if (!hasAnyFilterEnabled) {
+      if (!hasAnyFilter) {
         return "zen-live-folder-github-no-filter";
       }
 
@@ -229,14 +241,14 @@ export class nsGithubLiveFolderProvider extends nsZenLiveFolderProvider {
 
     for (const link of links) {
       const issueUrl = new URL(link.getAttribute("href"), this.state.url);
-      const pathMatch = issueUrl.pathname.match(
-        /^\/([^/]+\/[^/]+)\/(?:issues|pull)\/([0-9]+)/
-      );
+      const pathMatch = zenRust("githubParseIssuePath", {
+        pathname: issueUrl.pathname,
+      });
       if (!pathMatch) {
         continue;
       }
 
-      const [, repo, number] = pathMatch;
+      const { repo, number } = pathMatch;
       activeRepos.add(repo);
 
       const author = link
@@ -262,118 +274,23 @@ export class nsGithubLiveFolderProvider extends nsZenLiveFolderProvider {
   }
 
   #buildSearchOptions() {
-    const baseQuery = [
-      this.state.type === "pull-requests" ? "is:pr" : "is:issue",
-      "is:open",
-      "archived:false",
-      "sort:updated-desc",
-    ];
-
-    if (
-      this.state.type === "pull-requests" &&
-      !(this.state.options.includeDrafts ?? true)
-    ) {
-      baseQuery.push("draft:false");
-    }
-
-    const options = [
-      {
-        value: "author:@me",
-        enabled: this.state.options.authorMe ?? false,
-      },
-      {
-        value: "assignee:@me",
-        enabled: this.state.options.assignedMe ?? true,
-      },
-      {
-        value: "user-review-requested:@me",
-        enabled: this.state.options.reviewRequested ?? false,
-      },
-    ];
-
-    const excluded = this.state.options.repoExcludes;
-    for (const repo of excluded) {
-      if (repo && repo.trim()) {
-        baseQuery.push(`-repo:${repo.trim()}`);
-      }
-    }
-
-    const queries = [];
-    for (const option of options) {
-      if (option.enabled) {
-        queries.push(option.value);
-      }
-    }
-
-    const searchParams = [];
-    if (this.state.type === "pull-requests" && !this.state.isJsonApi) {
-      for (const query of queries) {
-        searchParams.push(`${baseQuery.join(" ")} ${query}`);
-      }
-
-      return searchParams;
-    }
-
-    // type: issues or pull requests json api
-    return [`${baseQuery.join(" ")} (${queries.join(" OR ")})`];
+    return zenRust("githubBuildQueries", {
+      input: this.#queryInput(),
+    }).queries;
   }
 
   get options() {
-    const excluded = this.state.options.repoExcludes;
-    const repoOptions = Array.from(this.state.repos.union(excluded))
-      .sort((a, b) => a.localeCompare(b))
-      .map(repo => ({
-        l10nId: "zen-live-folder-github-option-repo",
-        l10nArgs: { repo },
-
-        key: "repoExclude",
-        value: repo,
-
-        type: "checkbox",
-        checked: !excluded.has(repo),
-      }));
-
-    if (repoOptions.length) {
-      repoOptions.push({ type: "separator" });
-    }
-
-    repoOptions.push({
-      l10nId: "zen-live-folder-github-option-repo-list-note",
-      disabled: true,
+    return zenRust("githubOptions", {
+      input: {
+        folderType: this.state.type ?? null,
+        authorMe: this.state.options.authorMe ?? false,
+        assignedMe: this.state.options.assignedMe ?? true,
+        reviewRequested: this.state.options.reviewRequested ?? false,
+        includeDrafts: this.state.options.includeDrafts ?? true,
+        repos: Array.from(this.state.repos),
+        repoExcludes: Array.from(this.state.options.repoExcludes),
+      },
     });
-
-    return [
-      {
-        l10nId: "zen-live-folder-github-option-author-self",
-        key: "authorMe",
-        checked: this.state.options.authorMe ?? false,
-      },
-      {
-        l10nId: "zen-live-folder-github-option-assigned-self",
-        key: "assignedMe",
-        checked: this.state.options.assignedMe ?? true,
-      },
-      {
-        l10nId: "zen-live-folder-github-option-review-requested",
-        key: "reviewRequested",
-        checked: this.state.options.reviewRequested ?? false,
-        hidden: this.state.type === "issues",
-      },
-      {
-        l10nId: "zen-live-folder-github-option-include-drafts",
-        key: "includeDrafts",
-        checked: this.state.options.includeDrafts ?? true,
-        hidden: this.state.type !== "pull-requests",
-      },
-      { type: "separator" },
-      {
-        l10nId: "zen-live-folder-github-option-repo-filter",
-        key: "repoExclude",
-        options: repoOptions,
-        // 1 repo + separator + note = 3 options, so if we have less than 4 options it means we don't have any repo to exclude
-        disabled: repoOptions.length < 4,
-      },
-    ];
   }
 
   onOptionTrigger(option) {

@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "zen-browser",
+    "zen-core",
+    "zen-dumps",
+    "zen-generate",
+    "zen-localizations",
+    "zen-routing",
+    "zen-sync",
+    "zen-tokens",
+    "zen-upstream",
+]
+
+[profile.release]
+lto = "thin"
+opt-level = "s"
+strip = true

@@ -4,6 +4,7 @@
 
 import { JSONFile } from "resource://gre/modules/JSONFile.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -67,9 +68,6 @@ const BUILTIN_CONTAINERS = Object.freeze({
 const STORE_FILE_NAME = "zen-spaces-sync.json";
 const STORE_VERSION = 1;
 
-// Everything setIcon accepts without a loading principal.
-const LOCAL_ICON_PROTOCOLS = ["data:", "chrome:", "about:", "resource:"];
-
 /**
  * Normalizes a tab icon for syncing. The image attribute can hold a
  * moz-remote-image: wrapper around the actual (svg data:) favicon, carrying
@@ -81,34 +79,7 @@ const LOCAL_ICON_PROTOCOLS = ["data:", "chrome:", "about:", "resource:"];
  * @returns {string}
  */
 export function syncableIconUrl(icon) {
-  if (!icon || typeof icon !== "string") {
-    return "";
-  }
-  if (icon.startsWith("moz-remote-image:")) {
-    try {
-      const uri = Services.io.newURI(icon);
-      icon = new URLSearchParams(uri.query).get("url") || "";
-    } catch (e) {
-      return "";
-    }
-  }
-  return LOCAL_ICON_PROTOCOLS.some(protocol => icon.startsWith(protocol))
-    ? icon
-    : "";
-}
-
-function sortedClone(value) {
-  if (Array.isArray(value)) {
-    return value.map(sortedClone);
-  }
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const key of Object.keys(value).sort()) {
-      out[key] = sortedClone(value[key]);
-    }
-    return out;
-  }
-  return value === undefined ? null : value;
+  return typeof icon === "string" ? zenRust("syncIconUrl", { icon }) : "";
 }
 
 /**
@@ -118,7 +89,8 @@ function sortedClone(value) {
  * @param {object} value
  */
 export function canonicalJSON(value) {
-  return JSON.stringify(sortedClone(value));
+  const rawJson = JSON.stringify(value, (_, v) => (v === undefined ? null : v));
+  return zenRust("syncCanonicalJson", { rawJson });
 }
 
 /**
@@ -130,16 +102,11 @@ export function canonicalJSON(value) {
  * @param {object} data
  * @returns {string} base64 SHA-256 of the canonical record payload.
  */
-const textEncoder = new TextEncoder();
-
 export function recordDigest(kind, data) {
-  const hasher = Cc["@mozilla.org/security/hash;1"].createInstance(
-    Ci.nsICryptoHash
+  const rawDataJson = JSON.stringify(data, (_, v) =>
+    v === undefined ? null : v
   );
-  hasher.init(Ci.nsICryptoHash.SHA256);
-  const bytes = textEncoder.encode(canonicalJSON({ kind, data }));
-  hasher.update(bytes, bytes.length);
-  return hasher.finish(/* base64 = */ true);
+  return zenRust("syncRecordDigest", { kind, rawDataJson });
 }
 
 /**
@@ -248,13 +215,7 @@ class nsZenSpacesSyncModel {
   }
 
   #builtinIdForGuid(guid) {
-    if (typeof guid !== "string" || !guid.startsWith(BUILTIN_GUID_PREFIX)) {
-      return null;
-    }
-    const id = Number(guid.slice(BUILTIN_GUID_PREFIX.length));
-    return Number.isSafeInteger(id) && id > 0 && id <= BUILTIN_CONTAINER_MAX
-      ? id
-      : null;
+    return typeof guid === "string" ? zenRust("syncBuiltinId", { guid }) : null;
   }
 
   contextIdForGuid(guid) {
@@ -351,20 +312,31 @@ class nsZenSpacesSyncModel {
 
   /* Mark: projections */
 
+  #tabMaterialInput(tabData) {
+    return {
+      hasSyncId: Boolean(tabData?.zenSyncId),
+      isEmpty: Boolean(tabData?.zenIsEmpty),
+      isGlance: Boolean(tabData?.zenIsGlance),
+      hasLiveFolderItemId: Boolean(tabData?.zenLiveFolderItemId),
+      pinned: Boolean(tabData?.pinned),
+      essential: Boolean(tabData?.zenEssential),
+    };
+  }
+
   #isTabRecordMaterial(tabData) {
-    return !!(
-      tabData &&
-      tabData.zenSyncId &&
-      !tabData.zenIsEmpty &&
-      !tabData.zenIsGlance &&
-      !tabData.zenLiveFolderItemId
+    return (
+      Boolean(tabData) &&
+      zenRust("syncTabMaterial", { tab: this.#tabMaterialInput(tabData) })
     );
   }
 
   #isSyncableTab(tabData) {
     return (
-      this.#isTabRecordMaterial(tabData) &&
-      (!!tabData.pinned || !!tabData.zenEssential || lazy.syncNormalTabs)
+      Boolean(tabData) &&
+      zenRust("syncTabSyncable", {
+        tab: this.#tabMaterialInput(tabData),
+        syncNormalTabs: Boolean(lazy.syncNormalTabs),
+      })
     );
   }
 
@@ -376,31 +348,29 @@ class nsZenSpacesSyncModel {
       tabData.pinned || tabData.zenEssential
         ? tabData._zenPinnedInitialState
         : null;
-    let url = initial?.entry?.url;
-    let title = initial?.entry?.title;
-    if (!url || url === "about:blank") {
-      const entries = tabData.entries || [];
-      if (entries.length) {
-        let index = Math.min(
-          Math.max((tabData.index || entries.length) - 1, 0),
-          entries.length - 1
-        );
-        const entry = entries[index] || entries[0];
-        if (entry?.url && entry.url !== "about:blank") {
-          url = entry.url;
-          title ??= entry.title;
-        }
-      }
-    }
-    if (!url || url === "about:blank") {
-      return null;
-    }
-    const icon = syncableIconUrl(
-      (tabData.zenHasStaticIcon
-        ? tabData.image
-        : initial?.image || tabData.image) || ""
-    );
-    return { url, title: title || "", icon };
+    const entries = (tabData.entries || []).map(entry => ({
+      url: typeof entry?.url === "string" ? entry.url : null,
+      title: typeof entry?.title === "string" ? entry.title : null,
+    }));
+    return zenRust("syncTabIdentity", {
+      input: {
+        pinned: Boolean(tabData.pinned),
+        essential: Boolean(tabData.zenEssential),
+        initialUrl:
+          typeof initial?.entry?.url === "string" ? initial.entry.url : null,
+        initialTitle:
+          typeof initial?.entry?.title === "string"
+            ? initial.entry.title
+            : null,
+        initialImage: typeof initial?.image === "string" ? initial.image : null,
+        entries,
+        index: Number.isFinite(tabData.index)
+          ? Math.trunc(tabData.index)
+          : null,
+        hasStaticIcon: Boolean(tabData.zenHasStaticIcon),
+        image: typeof tabData.image === "string" ? tabData.image : null,
+      },
+    });
   }
 
   /**
@@ -412,86 +382,32 @@ class nsZenSpacesSyncModel {
    * @param {{space?: string, folder?: string}} scope
    */
   #childSequence(ctx, scope) {
-    const seq = [];
-    const seen = new Set();
-    const push = id => {
-      if (!seen.has(id)) {
-        seen.add(id);
-        seq.push(id);
-      }
-    };
-    for (const tab of ctx.allTabs) {
-      const groupId = tab.groupId || null;
-      if (!groupId) {
-        if (
-          scope.space &&
-          !tab.zenEssential &&
-          (tab.zenWorkspace || null) === scope.space &&
-          ctx.syncableTabIds.has(tab.zenSyncId)
-        ) {
-          push(tab.zenSyncId);
-        }
-        continue;
-      }
-      if (scope.folder && groupId === scope.folder) {
-        if (ctx.syncableTabIds.has(tab.zenSyncId)) {
-          push(tab.zenSyncId);
-        }
-        continue;
-      }
-      if (ctx.splitIds.has(groupId) || ctx.splitParents.has(groupId)) {
-        const parent = ctx.splitParents.get(groupId) ?? null;
-        const isDirect = scope.folder ? parent === scope.folder : !parent;
-        if (isDirect) {
-          if (
-            ctx.splitIds.has(groupId) &&
-            (!scope.space || (ctx.splitWs.get(groupId) ?? null) === scope.space)
-          ) {
-            push(groupId);
-          }
-        } else if (parent) {
-          const child = this.#scopeChildFolder(ctx, scope, parent);
-          if (child) {
-            push(child);
-          }
-        }
-        continue;
-      }
-      if (ctx.folderById.has(groupId)) {
-        const child = this.#scopeChildFolder(ctx, scope, groupId);
-        if (child) {
-          push(child);
-        }
-      }
-    }
-    return seq;
-  }
-
-  /**
-   * Walks a folder's parent chain up to the direct child of the given
-   * scope, or null when the chain leads somewhere else.
-   *
-   * @param {object} ctx - The projection context.
-   * @param {{space?: string, folder?: string}} scope
-   * @param {string} folderId
-   * @returns {?string}
-   */
-  #scopeChildFolder(ctx, scope, folderId) {
-    // The seen set only guards against a corrupt parentId cycle.
-    const seen = new Set();
-    let current = ctx.folderById.get(folderId);
-    while (current && !seen.has(current.id)) {
-      seen.add(current.id);
-      const parentId = current.parentId || null;
-      if (scope.folder ? parentId === scope.folder : !parentId) {
-        if (scope.space && (current.workspaceId || null) !== scope.space) {
-          return null;
-        }
-        return current.id;
-      }
-      current = parentId ? ctx.folderById.get(parentId) : null;
-    }
-    return null;
+    return zenRust("syncChildSequence", {
+      input: {
+        allTabs: ctx.allTabs.map(tab => ({
+          zenSyncId: typeof tab?.zenSyncId === "string" ? tab.zenSyncId : null,
+          groupId: typeof tab?.groupId === "string" ? tab.groupId : null,
+          zenEssential: Boolean(tab?.zenEssential),
+          zenWorkspace:
+            typeof tab?.zenWorkspace === "string" ? tab.zenWorkspace : null,
+        })),
+        syncableTabIds: [...ctx.syncableTabIds],
+        splitIds: [...ctx.splitIds],
+        splitParents: Object.fromEntries(ctx.splitParents),
+        splitWs: Object.fromEntries(ctx.splitWs),
+        folders: ctx.folders.map(folder => ({
+          id: folder.id,
+          parentId:
+            typeof folder.parentId === "string" ? folder.parentId : null,
+          workspaceId:
+            typeof folder.workspaceId === "string" ? folder.workspaceId : null,
+        })),
+        scope: {
+          space: typeof scope.space === "string" ? scope.space : null,
+          folder: typeof scope.folder === "string" ? scope.folder : null,
+        },
+      },
+    });
   }
 
   /**
@@ -831,31 +747,32 @@ class nsZenSpacesSyncModel {
       return {};
     }
     const uploaded = this.#data().uploaded;
-    const current = this.#digestAll();
-    const pending = this.#pendingIds();
+    const current = Object.fromEntries(this.#digestAll());
+    const pending = [...this.#pendingIds()];
     const stamp = this.#appliedStampNow();
+    const appliedAtStamp = [];
+    for (const [id, s] of this.#appliedStamp) {
+      if (s === stamp) {
+        appliedAtStamp.push(id);
+      }
+    }
+    const changedIds = zenRust("syncDiff", {
+      uploaded,
+      current,
+      pending,
+      appliedAtStamp,
+    });
     const now = Date.now() / 1000;
     const changes = {};
-    for (const [id, digest] of current) {
-      if (uploaded[id] !== digest && this.#appliedStamp.get(id) !== stamp) {
-        changes[id] = now;
-      }
+    for (const id of changedIds) {
+      changes[id] = now;
     }
-    for (const id of Object.keys(uploaded)) {
-      if (
-        !current.has(id) &&
-        !pending.has(id) &&
-        this.#appliedStamp.get(id) !== stamp
-      ) {
-        changes[id] = now;
-      }
-    }
-    if (lazy.syncDebug && Object.keys(changes).length) {
+    if (lazy.syncDebug && changedIds.length) {
       const map = this.projections();
       syncLog(
         "outgoing diff:",
-        Object.keys(changes).map(id =>
-          current.has(id) ? `${map.get(id)?.kind} ${id}` : `TOMBSTONE ${id}`
+        changedIds.map(id =>
+          id in current ? `${map.get(id)?.kind} ${id}` : `TOMBSTONE ${id}`
         )
       );
     }
@@ -863,28 +780,7 @@ class nsZenSpacesSyncModel {
   }
 
   hasPendingChanges() {
-    if (!this.#sidebarReady()) {
-      return false;
-    }
-    const uploaded = this.#data().uploaded;
-    const current = this.#digestAll();
-    const pending = this.#pendingIds();
-    const stamp = this.#appliedStampNow();
-    for (const [id, digest] of current) {
-      if (uploaded[id] !== digest && this.#appliedStamp.get(id) !== stamp) {
-        return true;
-      }
-    }
-    for (const id of Object.keys(uploaded)) {
-      if (
-        !current.has(id) &&
-        !pending.has(id) &&
-        this.#appliedStamp.get(id) !== stamp
-      ) {
-        return true;
-      }
-    }
-    return false;
+    return Object.keys(this.computeChangedIDs()).length > 0;
   }
 
   /**

@@ -1,0 +1,575 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+use serde_json::{Value, json};
+use zen_browser::dispatch;
+
+fn call(req: Value) -> Value {
+    let bytes = dispatch(&serde_json::to_vec(&req).unwrap(), |pat, uri| {
+        uri.to_ascii_lowercase().contains(&pat.to_ascii_lowercase())
+    });
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn dispatches_every_request_variant_and_reports_invalid_json() {
+    assert!(dispatch(b"{bad", |_, _| false).starts_with(br#"{"error":"#));
+
+    let routed = call(json!({
+        "op": "route",
+        "uri": "https://github.com/zen",
+        "fromExternal": false,
+        "table": {
+            "defaultRouteExternal": "little-window",
+            "routes": [{ "reference": "github", "matchType": "contains", "openIn": "ws-1" }]
+        }
+    }));
+    assert_eq!(routed["value"], "ws-1");
+
+    let miss = call(json!({
+        "op": "cachedRoute",
+        "key": "never-loaded",
+        "uri": "https://github.com",
+        "fromExternal": false,
+        "table": null
+    }));
+    assert_eq!(miss["error"], "routing table cache miss");
+
+    let cached = call(json!({
+        "op": "cachedRoute",
+        "key": "rev-a",
+        "uri": "https://github.com",
+        "fromExternal": false,
+        "table": {
+            "defaultRouteExternal": "little-window",
+            "routes": [{ "reference": "github", "matchType": "contains", "openIn": "ws-a" }]
+        }
+    }));
+    assert_eq!(cached["value"], "ws-a");
+
+    let hit = call(json!({
+        "op": "cachedRoute",
+        "key": "rev-a",
+        "uri": "https://github.com/foo",
+        "fromExternal": false,
+        "table": null
+    }));
+    assert_eq!(hit["value"], "ws-a");
+
+    assert_eq!(
+        call(json!({
+            "op": "useContainer",
+            "userContextId": 3,
+            "fromExternal": false,
+            "activeContainer": 3
+        }))["value"],
+        true
+    );
+
+    assert_eq!(
+        call(json!({
+            "op": "skipTab",
+            "options": { "pinned": true },
+            "startupReady": true
+        }))["value"],
+        "skipped_tab"
+    );
+
+    assert_eq!(
+        call(json!({
+            "op": "matches",
+            "uri": "https://zen.app",
+            "route": { "reference": "ZEN", "matchType": "regex" }
+        }))["value"],
+        true
+    );
+
+    let tree = call(json!({
+        "op": "split",
+        "tabs": ["a", "b", "c"],
+        "gridType": "grid"
+    }))["value"]
+        .clone();
+    assert_eq!(tree["direction"], "row");
+
+    let arranged = call(json!({ "op": "arrange", "tree": tree }))["value"].clone();
+    assert_eq!(arranged["panes"][1]["inset"]["top"], 50.0);
+
+    let resized = call(json!({
+        "op": "resize",
+        "tree": tree,
+        "path": [],
+        "index": 0,
+        "movement": 20.0,
+        "minimum": 10.0
+    }))["value"]
+        .clone();
+    assert_eq!(resized["children"][1]["sizeInParent"], 30.0);
+
+    let moved = call(json!({
+        "op": "move",
+        "tree": tree,
+        "tab": "b",
+        "target": "c",
+        "side": "center"
+    }))["value"]
+        .clone();
+    assert_eq!(moved["children"][1]["tabId"], "b");
+
+    assert_eq!(
+        call(json!({
+            "op": "boost",
+            "original": 0x0012_3456u32,
+            "accent": 0xff00_00ffu32,
+            "rotation": 30.0,
+            "invert": true,
+            "floor": 15
+        }))["value"],
+        0x0012_3456u32
+    );
+
+    let settings = call(json!({ "op": "updateSettings" }))["value"].clone();
+    assert_eq!(settings["timeout"], 15000);
+    assert_eq!(
+        call(json!({
+            "op": "showUpdate",
+            "version": "2",
+            "lastVersion": "1",
+            "testing": false,
+            "enabled": true
+        }))["value"],
+        true
+    );
+
+    let ctx = json!({
+        "isDarkMode": false,
+        "canBeTransparent": false,
+        "allowTransparencyOnSidebar": false,
+        "currentOpacity": 0.5,
+        "minOpacity": 0.0,
+        "maxOpacity": 1.0,
+        "darkModeBias": 0.5,
+        "useSystemColors": false,
+        "platform": "linux"
+    });
+    assert_eq!(
+        call(json!({ "op": "gradientBuild", "colors": [], "forToolbar": false, "ctx": ctx }))["value"],
+        "#e9e9e9"
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientShouldBeDark", "accent": [10, 10, 10], "ctx": ctx }))["value"],
+        false
+    );
+    let mut opaque_ctx = ctx.clone();
+    opaque_ctx["currentOpacity"] = json!(1.0);
+    assert_eq!(
+        call(json!({ "op": "gradientShouldBeDark", "accent": [10, 10, 10], "ctx": opaque_ctx }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientContrastRatio", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255] }))
+            ["value"],
+        21.0
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "gradientAccentColor", "accent": [100, 100, 100], "isDarkMode": false, "windowIsDark": false })
+        )["value"],
+        "rgb(100, 100, 100)"
+    );
+    assert!(
+        call(json!({ "op": "gradientShadedDark", "rgb": [240, 200, 180] }))["value"].is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientMixLinear", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255], "t": 0.5 }))["value"].is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientMixOklab", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255], "t": 0.5 }))["value"].is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientMixBase", "rgb1": [0, 0, 0], "rgb2": [255, 255, 255], "t": 0.5, "via": null }))["value"].is_array()
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientLuminance", "rgb": [0, 0, 0] }))["value"],
+        0.0
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "gradientBlendColors", "rgb1": [100, 100, 100], "rgb2": [0, 0, 0], "percentage": 50.0 })
+        )["value"],
+        json!([50, 50, 50])
+    );
+    assert!(
+        call(json!({ "op": "gradientTitleColors", "accent": [100, 100, 100] }))["value"]["light"]
+            .is_array()
+    );
+    assert!(
+        call(json!({ "op": "gradientToolbarTextStyles", "accent": [100, 100, 100], "isDarkMode": true }))["value"]["--toolbox-textcolor"].is_string()
+    );
+
+    let recorded = call(json!({
+        "op": "learnerRecord",
+        "inputs": {},
+        "input": "Set",
+        "now": 1000.0
+    }))["value"]
+        .clone();
+    assert_eq!(recorded["set"], json!([1.0, 1000.0]));
+    assert_eq!(
+        call(json!({
+            "op": "learnerRank",
+            "inputs": recorded,
+            "query": "settings",
+            "now": 1000.0
+        }))["value"],
+        json!({ "score": 1.0, "habitual": true })
+    );
+
+    assert_eq!(
+        call(json!({ "op": "siteSearchById", "id": "youtube" }))["value"]["name"],
+        "YouTube"
+    );
+    assert_eq!(
+        call(json!({ "op": "siteSearchMatch", "typed": "yt", "value": "", "engines": [] }))["value"]
+            ["id"],
+        "youtube"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "siteSearchUrl",
+            "searchUrl": "https://www.youtube.com/results?search_query={searchTerms}",
+            "query": "cute cats & dogs"
+        }))["value"],
+        "https://www.youtube.com/results?search_query=cute%20cats%20%26%20dogs"
+    );
+
+    assert_eq!(
+        call(
+            json!({ "op": "kbsNormalizeModifiers", "names": ["meta", "shift"], "platform": "macosx" })
+        )["value"],
+        "accel,shift"
+    );
+    let binding = call(json!({
+        "op": "kbsBindingFrom",
+        "names": ["ctrl"],
+        "key": "k",
+        "keycode": null,
+        "platform": "linux"
+    }))["value"]
+        .clone();
+    assert_eq!(binding, json!({ "modifiers": "accel", "key": "K" }));
+    assert_eq!(
+        call(json!({
+            "op": "kbsSameBinding",
+            "a": binding,
+            "b": { "modifiers": "accel", "key": "k" },
+            "platform": "linux"
+        }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "kbsDefaultConflict", "id": "zen-copy-url" }))["value"],
+        "zen"
+    );
+    assert_eq!(
+        call(json!({ "op": "kbsDefaultConflicts" }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        51
+    );
+
+    assert_eq!(
+        call(json!({ "op": "boostIsValidDomain", "domain": "example.com" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "boostSanitizeCss", "css": "a { background: url(https://x) }" }))["value"],
+        "a { background: none }"
+    );
+    assert_eq!(
+        call(json!({ "op": "boostIsSafeSelector", "selector": ".ad" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "boostSanitizeFilename", "name": "CON" }))["value"],
+        "New Boost"
+    );
+    assert_eq!(
+        call(json!({ "op": "boostEmptyData" }))["value"]["boostName"],
+        "My Boost"
+    );
+    assert_eq!(
+        call(json!({ "op": "boostFromShared", "data": { "customJS": "x" }, "name": "S" }))["value"]
+            ["customJS"],
+        ""
+    );
+
+    assert_eq!(
+        call(json!({
+            "op": "shareParseUrl",
+            "spec": "https://example.com/split/aaaa-bbbb-cccc-dddd",
+            "baseUrl": "https://example.com"
+        }))["value"],
+        json!({ "type": "split-view", "id": "AAAA-BBBB-CCCC-DDDD" })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "shareValidateDoc",
+            "doc": { "version": "1", "shared": { "type": "space", "name": "x", "items": [] } }
+        }))["value"]["valid"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "shareHashDoc", "doc": { "b": 1, "a": 2 }, "name": "n" }))["value"],
+        call(json!({ "op": "shareHashDoc", "doc": { "a": 2, "b": 1 }, "name": "n" }))["value"]
+    );
+    assert_eq!(
+        call(json!({
+            "op": "sharePruneCache",
+            "entries": [{
+                "hash": "k",
+                "entry": { "id": "1", "link": "https://example.com/space/1", "expiresAt": null, "createdAt": 1.0 },
+                "expiresAtMs": null
+            }],
+            "nowMs": 10.0
+        }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        call(json!({ "op": "shareHttpErrorCode", "status": 429 }))["value"],
+        "rate-limited"
+    );
+
+    assert_eq!(
+        call(json!({ "op": "syncIconUrl", "icon": "chrome://a/b.svg" }))["value"],
+        "chrome://a/b.svg"
+    );
+    assert_eq!(
+        call(json!({ "op": "syncCanonicalJson", "rawJson": "{\"b\":1,\"a\":2}" }))["value"],
+        "{\"a\":2,\"b\":1}"
+    );
+    assert_eq!(
+        call(json!({ "op": "syncRecordDigest", "kind": "tab", "rawDataJson": "{\"a\":1}" }))["value"]
+            .as_str()
+            .unwrap()
+            .len(),
+        44
+    );
+    assert_eq!(
+        call(json!({
+            "op": "syncDiff",
+            "uploaded": { "a": "1" },
+            "current": { "b": "2" },
+            "pending": [],
+            "appliedAtStamp": []
+        }))["value"],
+        json!(["b", "a"])
+    );
+
+    assert_eq!(
+        call(json!({ "op": "actionFuzzyScore", "target": "Close Tab", "query": "close tab" }))["value"],
+        1_000_000
+    );
+    assert_eq!(
+        call(json!({ "op": "actionScore", "target": "Settings", "query": "", "isPrefixed": true }))
+            ["value"],
+        100
+    );
+
+    let sub_arranged = call(json!({
+        "op": "arrange",
+        "tree": {
+            "type": "splitter",
+            "direction": "column",
+            "sizeInParent": 50.0,
+            "children": [
+                { "type": "leaf", "tabId": "x", "sizeInParent": 50.0 },
+                { "type": "leaf", "tabId": "y", "sizeInParent": 50.0 }
+            ]
+        },
+        "rootInset": { "top": 0.0, "right": 50.0, "bottom": 0.0, "left": 0.0 }
+    }))["value"]
+        .clone();
+    assert_eq!(sub_arranged["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(sub_arranged["panes"][1]["inset"]["right"], 50.0);
+    assert_eq!(
+        call(json!({
+            "op": "splitResize",
+            "sizes": [50.0, 50.0],
+            "index": 0,
+            "movement": 65.0,
+            "minimum": 10.0
+        }))["value"],
+        json!([90.0, 10.0])
+    );
+
+    assert_eq!(
+        call(json!({ "op": "gradientHslToRgb", "h": 0.0, "s": 1.0, "l": 0.5 }))["value"],
+        json!([255, 0, 0])
+    );
+    assert!(
+        call(json!({ "op": "gradientRgbToHsl", "r": 255.0, "g": 0.0, "b": 0.0 }))["value"]
+            .is_array()
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "gradientHsbToRgb", "hue": 120.0, "saturation": 1.0, "brightness": 1.0 })
+        )["value"],
+        json!([0, 255, 0])
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientHexToRgb", "hex": "#abc" }))["value"],
+        json!([170, 187, 204])
+    );
+    assert!(
+        call(json!({ "op": "gradientInitialPosition", "rgb": [255.0, 0.0, 0.0] }))["value"]["x"]
+            .is_number()
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientPrimaryColorIndex", "isPrimary": [false, true, false] }))["value"],
+        1
+    );
+    assert!(
+        call(json!({ "op": "gradientInterpolateWavePath", "progress": 0.5 }))["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("M 51.373 ")
+    );
+
+    assert_eq!(
+        call(json!({ "op": "shareIsShareableUrl", "url": "https://example.com" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "shareIsShareableIcon", "icon": "data:image/png;base64,a" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "shareIsFolderIcon", "icon": "chrome://browser/skin/a.svg" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "shareSerializeIcon", "icon": "moz-remote-image:1?url=chrome%3A%2F%2Fa.svg" })
+        )["value"],
+        "chrome://a.svg"
+    );
+    assert_eq!(
+        call(json!({ "op": "shareParseCssColor", "value": "#102030" }))["value"],
+        json!([16.0, 32.0, 48.0])
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "shareSerializeTheme", "theme": { "type": "gradient", "gradientColors": [{ "c": "#102030" }] } })
+        )["value"]["gradientColors"][0]["c"],
+        json!([16, 32, 48])
+    );
+    assert_eq!(
+        call(json!({ "op": "shareCreateErrorDesc", "code": "rate-limited" }))["value"],
+        "zen-share-error-rate-limited-description"
+    );
+    assert_eq!(
+        call(json!({ "op": "shareImportErrorDesc", "code": "not-found" }))["value"],
+        "zen-share-import-error-dead-description"
+    );
+
+    assert_eq!(
+        call(json!({ "op": "syncBuiltinId", "guid": "builtin-2" }))["value"],
+        2
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncTabMaterial", "tab": { "hasSyncId": true, "isEmpty": false, "isGlance": false, "hasLiveFolderItemId": false, "pinned": false, "essential": false } })
+        )["value"],
+        true
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncTabSyncable", "tab": { "hasSyncId": true, "isEmpty": false, "isGlance": false, "hasLiveFolderItemId": false, "pinned": false, "essential": false }, "syncNormalTabs": false })
+        )["value"],
+        false
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncTabIdentity", "input": { "pinned": false, "essential": false, "entries": [{ "url": "https://a.example", "title": "A" }], "index": 1, "hasStaticIcon": false, "image": "" } })
+        )["value"]["url"],
+        "https://a.example"
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncChildSequence", "input": { "allTabs": [{ "zenSyncId": "t1", "zenWorkspace": "ws1" }], "syncableTabIds": ["t1"], "splitIds": [], "splitParents": {}, "splitWs": {}, "folders": [], "scope": { "space": "ws1" } } })
+        )["value"],
+        json!(["t1"])
+    );
+
+    assert_eq!(
+        call(json!({ "op": "modSanitizeName", "name": "My Mod 2" }))["value"],
+        "theme-My-Mod-"
+    );
+    assert_eq!(
+        call(json!({ "op": "modSanitizeProp", "property": "a.b.c" }))["value"],
+        "a-b-c"
+    );
+    assert_eq!(
+        call(json!({ "op": "modCompareVersions", "v1": "1.2", "v2": "1.10" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "modApiUrl", "modId": "m1" }))["value"],
+        "https://zen-browser.github.io/theme-store/themes/m1/theme.json"
+    );
+    assert_eq!(
+        call(json!({ "op": "modValidateAssetUrl", "url": "http://example.com" }))["value"],
+        "non-https"
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "modFilterPreferences", "preferences": [{ "property": "a", "disabledOn": ["linux"] }, { "property": "b" }], "currentOs": "linux" })
+        )["value"],
+        json!([{ "property": "b" }])
+    );
+    assert!(
+        call(json!({ "op": "modBuildStylesheet", "timestamp": "now", "mods": [] }))["value"]
+            .as_str()
+            .unwrap()
+            .contains("/* End of Zen Mods */")
+    );
+
+    assert_eq!(
+        call(json!({ "op": "rssValidRoot", "localName": "rss" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "rssIsHttpUrl", "url": "https://example.com/feed" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "rssFilterItems", "items": [{ "url": "https://a.com", "hasDate": true, "dateMs": 100.0 }], "timeRange": 50.0, "cutoffTime": 50.0, "maxItems": 5 })
+        )["value"],
+        json!([0])
+    );
+    assert_eq!(
+        call(json!({ "op": "rssOptions", "maxItems": 10, "timeRange": 0 }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "githubBuildQueries", "input": { "folderType": "issues", "isJsonApi": false, "authorMe": true, "assignedMe": false, "reviewRequested": false, "includeDrafts": true, "repoExcludes": [] } })
+        )["value"]["hasAnyFilter"],
+        true
+    );
+    assert_eq!(call(json!({ "op": "githubOptions", "input": { "folderType": "issues", "authorMe": false, "assignedMe": true, "reviewRequested": false, "includeDrafts": true, "repos": [], "repoExcludes": [] } }))["value"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        call(json!({ "op": "githubParseIssuePath", "pathname": "/o/r/issues/7" }))["value"],
+        json!({ "repo": "o/r", "number": "7" })
+    );
+}
