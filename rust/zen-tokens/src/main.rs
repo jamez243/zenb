@@ -14,6 +14,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     let check = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => false,
         [flag] if flag == "--check" => true,
+        [flag] if flag == "-h" || flag == "--help" => {
+            println!("usage: zen-tokens [--check]");
+            return Ok(());
+        }
         _ => return Err("usage: zen-tokens [--check]".into()),
     };
     let root = Path::new(".");

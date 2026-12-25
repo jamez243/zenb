@@ -59,6 +59,21 @@ pub struct Inset {
     pub left: f64,
 }
 
+impl Inset {
+    pub const FULL: Self = Self {
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    };
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeInset {
+    pub path: Vec<usize>,
+    pub inset: Inset,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaneLayout {
@@ -76,8 +91,72 @@ pub struct SplitterLayout {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Arrangement {
+    pub nodes: Vec<NodeInset>,
     pub panes: Vec<PaneLayout>,
     pub splitters: Vec<SplitterLayout>,
+}
+
+fn clean_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+fn clean_inset(inset: Inset) -> Inset {
+    Inset {
+        top: clean_zero(inset.top),
+        right: clean_zero(inset.right),
+        bottom: clean_zero(inset.bottom),
+        left: clean_zero(inset.left),
+    }
+}
+
+pub fn resize_sizes(
+    original: &[f64],
+    index: usize,
+    movement: f64,
+    minimum: f64,
+) -> Result<Vec<f64>, &'static str> {
+    if !movement.is_finite() || !minimum.is_finite() {
+        return Err("resize values must be finite");
+    }
+    if index + 1 >= original.len() {
+        return Err("splitter index out of bounds");
+    }
+    let mut updated = original.to_vec();
+    let magnitude = movement.abs();
+    let mut reducing = magnitude;
+
+    if movement < 0.0 {
+        for i in (0..=index).rev() {
+            let current = original[i];
+            if current <= minimum {
+                continue;
+            }
+            let new_size = minimum.max(current - reducing);
+            updated[i] = new_size;
+            reducing -= current - new_size;
+            if reducing <= 0.0 {
+                break;
+            }
+        }
+        let increasing = magnitude - reducing;
+        updated[index + 1] = original[index + 1] + increasing;
+    } else {
+        for i in (index + 1)..original.len() {
+            let current = original[i];
+            if current <= minimum {
+                continue;
+            }
+            let new_size = minimum.max(current - reducing);
+            updated[i] = new_size;
+            reducing -= current - new_size;
+            if reducing <= 0.0 {
+                break;
+            }
+        }
+        let increasing = magnitude - reducing;
+        updated[index] = original[index] + increasing;
+    }
+    Ok(updated)
 }
 
 pub fn calculate_layout_tree(tabs: &[String], grid_type: GridType) -> Result<Node, &'static str> {
@@ -165,22 +244,26 @@ impl Node {
     }
 
     pub fn arrange(&self) -> Arrangement {
+        self.arrange_from(Inset::FULL)
+    }
+
+    pub fn arrange_from(&self, root_inset: Inset) -> Arrangement {
         let mut out = Arrangement {
+            nodes: Vec::new(),
             panes: Vec::new(),
             splitters: Vec::new(),
         };
-        let root_inset = Inset {
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        };
         let mut path = Vec::new();
-        self.arrange_into(root_inset, &mut path, &mut out);
+        self.arrange_into(clean_inset(root_inset), &mut path, &mut out);
         out
     }
 
     fn arrange_into(&self, inset: Inset, path: &mut Vec<usize>, out: &mut Arrangement) {
+        let inset = clean_inset(inset);
+        out.nodes.push(NodeInset {
+            path: path.clone(),
+            inset,
+        });
         match self {
             Node::Leaf { tab_id, .. } => {
                 out.panes.push(PaneLayout {
@@ -210,12 +293,12 @@ impl Node {
                     } else {
                         100.0
                     };
-                    let child_inset = Inset {
+                    let child_inset = clean_inset(Inset {
                         top: top_offset,
                         right: 100.0 - (left_offset + width_in_parent * width_ratio),
                         bottom: 100.0 - (top_offset + height_in_parent * height_ratio),
                         left: left_offset,
-                    };
+                    });
                     path.push(i);
                     child.arrange_into(child_inset, path, out);
                     path.pop();
@@ -230,22 +313,22 @@ impl Node {
                         let (orient, splitter_inset) = if *direction == Direction::Column {
                             (
                                 "horizontal".to_owned(),
-                                Inset {
+                                clean_inset(Inset {
                                     top: 100.0 - child_inset.bottom,
                                     right: child_inset.right,
                                     bottom: 0.0,
                                     left: child_inset.left,
-                                },
+                                }),
                             )
                         } else {
                             (
                                 "vertical".to_owned(),
-                                Inset {
+                                clean_inset(Inset {
                                     top: child_inset.top,
                                     right: 0.0,
                                     bottom: child_inset.bottom,
                                     left: 100.0 - child_inset.right,
-                                },
+                                }),
                             )
                         };
                         out.splitters.push(SplitterLayout {
@@ -267,47 +350,11 @@ impl Node {
         movement: f64,
         minimum: f64,
     ) -> Result<(), &'static str> {
-        if !movement.is_finite() || !minimum.is_finite() {
-            return Err("resize values must be finite");
-        }
         let children = self.splitter_children_mut(path)?;
-        if index + 1 >= children.len() {
-            return Err("splitter index out of bounds");
-        }
         let original: Vec<f64> = children.iter().map(Node::size_in_parent).collect();
-        let magnitude = movement.abs();
-        let mut reducing = magnitude;
-
-        if movement < 0.0 {
-            for i in (0..=index).rev() {
-                let current = original[i];
-                if current <= minimum {
-                    continue;
-                }
-                let new_size = minimum.max(current - reducing);
-                children[i].set_size(new_size);
-                reducing -= current - new_size;
-                if reducing <= 0.0 {
-                    break;
-                }
-            }
-            let increasing = magnitude - reducing;
-            children[index + 1].set_size(original[index + 1] + increasing);
-        } else {
-            for i in (index + 1)..original.len() {
-                let current = original[i];
-                if current <= minimum {
-                    continue;
-                }
-                let new_size = minimum.max(current - reducing);
-                children[i].set_size(new_size);
-                reducing -= current - new_size;
-                if reducing <= 0.0 {
-                    break;
-                }
-            }
-            let increasing = magnitude - reducing;
-            children[index].set_size(original[index] + increasing);
+        let updated = resize_sizes(&original, index, movement, minimum)?;
+        for (child, size) in children.iter_mut().zip(updated) {
+            child.set_size(size);
         }
         Ok(())
     }
@@ -555,5 +602,114 @@ impl Node {
             children,
         };
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrange_from_records_nodes_and_offsets_subtree() {
+        let tree = calculate_layout_tree(
+            &["a".to_owned(), "b".to_owned(), "c".to_owned()],
+            GridType::Grid,
+        )
+        .unwrap();
+        let full = tree.arrange();
+        assert_eq!(full.nodes.len(), 5);
+        assert_eq!(full.nodes[0].path, Vec::<usize>::new());
+        assert_eq!(full.nodes[0].inset, Inset::FULL);
+        assert_eq!(
+            full.panes[0].inset,
+            Inset {
+                top: 0.0,
+                right: 50.0,
+                bottom: 50.0,
+                left: 0.0
+            }
+        );
+        assert_eq!(
+            full.panes[1].inset,
+            Inset {
+                top: 50.0,
+                right: 50.0,
+                bottom: 0.0,
+                left: 0.0
+            }
+        );
+        assert_eq!(
+            full.panes[2].inset,
+            Inset {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 50.0
+            }
+        );
+
+        let sub = Node::Splitter {
+            direction: Direction::Column,
+            size_in_parent: 50.0,
+            children: vec![
+                Node::Leaf {
+                    tab_id: "a".to_owned(),
+                    size_in_parent: 50.0,
+                },
+                Node::Leaf {
+                    tab_id: "b".to_owned(),
+                    size_in_parent: 50.0,
+                },
+            ],
+        };
+        let arranged = sub.arrange_from(Inset {
+            top: 0.0,
+            right: 50.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+        assert_eq!(arranged.nodes.len(), 3);
+        assert_eq!(
+            arranged.panes[0].inset,
+            Inset {
+                top: 0.0,
+                right: 50.0,
+                bottom: 50.0,
+                left: 0.0
+            }
+        );
+        assert_eq!(
+            arranged.panes[1].inset,
+            Inset {
+                top: 50.0,
+                right: 50.0,
+                bottom: 0.0,
+                left: 0.0
+            }
+        );
+        assert_eq!(arranged.splitters[0].orient, "horizontal");
+        assert_eq!(
+            arranged.splitters[0].inset,
+            Inset {
+                top: 50.0,
+                right: 50.0,
+                bottom: 0.0,
+                left: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn resize_sizes_clamps_and_cascades() {
+        assert_eq!(
+            resize_sizes(&[50.0, 50.0], 0, 65.0, 10.0).unwrap(),
+            vec![90.0, 10.0]
+        );
+        assert_eq!(
+            resize_sizes(&[30.0, 30.0, 40.0], 1, -35.0, 10.0).unwrap(),
+            vec![15.0, 10.0, 75.0]
+        );
+        assert!(resize_sizes(&[50.0, 50.0], 1, 5.0, 10.0).is_err());
+        assert!(resize_sizes(&[50.0, 50.0], 0, f64::NAN, 10.0).is_err());
     }
 }

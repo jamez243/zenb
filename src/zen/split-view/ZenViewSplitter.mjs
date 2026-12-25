@@ -2188,61 +2188,73 @@ class nsZenViewSplitter extends nsZenDOMOperatedFeature {
         this.#updateSplitGroupOrientation(splitData);
       }
     }
-    if (!splitNode.positionToRoot) {
-      splitNode.positionToRoot = { top: 0, bottom: 0, left: 0, right: 0 };
+    const rootInset = splitNode.positionToRoot ?? {
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 0,
+    };
+    const nodesByPath = new Map();
+    const tabsById = new Map();
+    const serialize = (node, path) => {
+      nodesByPath.set(path.join(","), node);
+      if (!node.children) {
+        const tabId = String(tabsById.size);
+        tabsById.set(tabId, node);
+        return {
+          type: "leaf",
+          tabId,
+          sizeInParent: node.sizeInParent,
+        };
+      }
+      return {
+        type: "splitter",
+        direction: node.direction,
+        sizeInParent: node.sizeInParent,
+        children: node.children.map((child, i) =>
+          serialize(child, [...path, i]),
+        ),
+      };
+    };
+    const tree = serialize(splitNode, []);
+    const arrangement = zenRust("arrange", { tree, rootInset });
+    for (const entry of arrangement.nodes) {
+      const node = nodesByPath.get(entry.path.join(","));
+      if (node) {
+        node.positionToRoot = entry.inset;
+      }
     }
-    const nodeRootPosition = splitNode.positionToRoot;
-    if (!splitNode.children) {
-      const browserContainer = splitNode.tab.linkedBrowser.closest(
+    let changed = false;
+    for (const pane of arrangement.panes) {
+      const leafNode = tabsById.get(pane.tabId);
+      const browserContainer = leafNode.tab.linkedBrowser.closest(
         ".browserSidebarContainer",
       );
-      const inset = `${nodeRootPosition.top}% ${nodeRootPosition.right}% ${nodeRootPosition.bottom}% ${nodeRootPosition.left}%`;
-      const changed = browserContainer.style.inset !== inset;
+      const inset = `${pane.inset.top}% ${pane.inset.right}% ${pane.inset.bottom}% ${pane.inset.left}%`;
+      if (browserContainer.style.inset !== inset) {
+        changed = true;
+      }
       browserContainer.style.inset = inset;
       this.#syncDots(browserContainer);
-      this._tabToSplitNode.set(splitNode.tab, splitNode);
-      return changed;
+      this._tabToSplitNode.set(leafNode.tab, leafNode);
     }
-
-    const rootToNodeWidthRatio =
-      (100 - nodeRootPosition.right - nodeRootPosition.left) / 100;
-    const rootToNodeHeightRatio =
-      (100 - nodeRootPosition.bottom - nodeRootPosition.top) / 100;
-
-    const splittersNeeded = splitNode.children.length - 1;
-    const currentSplitters = this.getSplitters(splitNode, splittersNeeded);
-
-    let leftOffset = nodeRootPosition.left;
-    let topOffset = nodeRootPosition.top;
-    let changed = false;
-    splitNode.children.forEach((childNode, i) => {
-      const childRootPosition = {
-        top: topOffset,
-        right:
-          100 - (leftOffset + childNode.widthInParent * rootToNodeWidthRatio),
-        bottom:
-          100 - (topOffset + childNode.heightInParent * rootToNodeHeightRatio),
-        left: leftOffset,
-      };
-      childNode.positionToRoot = childRootPosition;
-      changed = this.applyGridLayout(childNode) || changed;
-
-      if (splitNode.direction === "column") {
-        topOffset += childNode.sizeInParent * rootToNodeHeightRatio;
-      } else {
-        leftOffset += childNode.sizeInParent * rootToNodeWidthRatio;
+    const splittersByPath = new Map();
+    for (const splitter of arrangement.splitters) {
+      const key = splitter.path.join(",");
+      let list = splittersByPath.get(key);
+      if (!list) {
+        const splitterNode = nodesByPath.get(key);
+        list = this.getSplitters(splitterNode, splitterNode.children.length - 1);
+        splittersByPath.set(key, list);
       }
-
-      if (i < splittersNeeded) {
-        const splitter = currentSplitters[i];
-        if (splitNode.direction === "column") {
-          splitter.style.inset = `${100 - childRootPosition.bottom}% ${childRootPosition.right}% 0% ${childRootPosition.left}%`;
-        } else {
-          splitter.style.inset = `${childRootPosition.top}% 0% ${childRootPosition.bottom}% ${100 - childRootPosition.right}%`;
-        }
+      const el = list[splitter.index];
+      if (el) {
+        el.style.inset = `${splitter.inset.top}% ${splitter.inset.right}% ${splitter.inset.bottom}% ${splitter.inset.left}%`;
       }
-    });
-    this.maybeDisableOpeningTabOnSplitView();
+    }
+    if (splitNode.children) {
+      this.maybeDisableOpeningTabOnSplitView();
+    }
     return changed;
   }
 
@@ -2368,29 +2380,15 @@ class nsZenViewSplitter extends nsZenDOMOperatedFeature {
           rootToNodeSize *
           100;
 
-        let reducingMovement = Math.max(movementPercent, -movementPercent);
-        for (
-          let i = gridIdx + (movementPercent < 0 ? 0 : 1);
-          0 <= i && i < originalSizes.length;
-          i += movementPercent < 0 ? -1 : 1
-        ) {
-          const current = originalSizes[i];
-          const newSize = Math.max(
-            this.minResizeWidth,
-            current - reducingMovement,
-          );
-          splitNode.children[i].sizeInParent = newSize;
-          const amountReduced = current - newSize;
-          reducingMovement -= amountReduced;
-          if (reducingMovement <= 0) {
-            break;
-          }
-        }
-        const increasingMovement =
-          Math.max(movementPercent, -movementPercent) - reducingMovement;
-        const increaseIndex = gridIdx + (movementPercent < 0 ? 1 : 0);
-        splitNode.children[increaseIndex].sizeInParent =
-          originalSizes[increaseIndex] + increasingMovement;
+        const updatedSizes = zenRust("splitResize", {
+          sizes: originalSizes,
+          index: gridIdx,
+          movement: movementPercent,
+          minimum: this.minResizeWidth,
+        });
+        updatedSizes.forEach(
+          (size, i) => (splitNode.children[i].sizeInParent = size),
+        );
         this.applyGridLayout(splitNode);
       });
     };

@@ -10,8 +10,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zen_core::gradient::{GradientColor, GradientContext};
 use zen_core::kbs::KeyBinding;
+use zen_core::live_folders::{GithubOptionsInput, GithubQueryInput, RssItemCandidate};
+use zen_core::mods::ModStylesheetEntry;
 use zen_core::share::ShareCachePruneInput;
-use zen_core::split::{GridType, Node, Side, calculate_layout_tree};
+use zen_core::split::{GridType, Inset, Node, Side, calculate_layout_tree};
+use zen_core::sync::{ChildSequenceInput, TabIdentityInput, TabMaterialInput};
 use zen_core::urlbar::{EngineInput, SiteSearchSite};
 use zen_routing::{Route, RoutingTable, TabOptions};
 use zen_upstream as upstream;
@@ -66,6 +69,14 @@ enum Request {
     },
     Arrange {
         tree: Node,
+        #[serde(default)]
+        root_inset: Option<Inset>,
+    },
+    SplitResize {
+        sizes: Vec<f64>,
+        index: usize,
+        movement: f64,
+        minimum: f64,
     },
     Move {
         tree: Node,
@@ -146,6 +157,33 @@ enum Request {
         accent: [f64; 3],
         is_dark_mode: bool,
     },
+    GradientHslToRgb {
+        h: f64,
+        s: f64,
+        l: f64,
+    },
+    GradientRgbToHsl {
+        r: f64,
+        g: f64,
+        b: f64,
+    },
+    GradientHsbToRgb {
+        hue: f64,
+        saturation: f64,
+        brightness: f64,
+    },
+    GradientHexToRgb {
+        hex: String,
+    },
+    GradientInitialPosition {
+        rgb: [f64; 3],
+    },
+    GradientPrimaryColorIndex {
+        is_primary: Vec<bool>,
+    },
+    GradientInterpolateWavePath {
+        progress: f64,
+    },
     LearnerRecord {
         inputs: BTreeMap<String, [f64; 2]>,
         input: String,
@@ -223,6 +261,30 @@ enum Request {
     ShareHttpErrorCode {
         status: u16,
     },
+    ShareIsShareableUrl {
+        url: String,
+    },
+    ShareIsShareableIcon {
+        icon: String,
+    },
+    ShareIsFolderIcon {
+        icon: String,
+    },
+    ShareSerializeIcon {
+        icon: Option<String>,
+    },
+    ShareParseCssColor {
+        value: String,
+    },
+    ShareSerializeTheme {
+        theme: Value,
+    },
+    ShareCreateErrorDesc {
+        code: Option<String>,
+    },
+    ShareImportErrorDesc {
+        code: Option<String>,
+    },
     SyncIconUrl {
         icon: Option<String>,
     },
@@ -239,6 +301,22 @@ enum Request {
         pending: Vec<String>,
         applied_at_stamp: Vec<String>,
     },
+    SyncBuiltinId {
+        guid: Option<String>,
+    },
+    SyncTabMaterial {
+        tab: TabMaterialInput,
+    },
+    SyncTabSyncable {
+        tab: TabMaterialInput,
+        sync_normal_tabs: bool,
+    },
+    SyncTabIdentity {
+        input: TabIdentityInput,
+    },
+    SyncChildSequence {
+        input: ChildSequenceInput,
+    },
     ActionFuzzyScore {
         target: String,
         query: String,
@@ -247,6 +325,55 @@ enum Request {
         target: String,
         query: String,
         is_prefixed: bool,
+    },
+    ModSanitizeName {
+        name: Option<String>,
+    },
+    ModSanitizeProp {
+        property: Option<String>,
+    },
+    ModCompareVersions {
+        v1: String,
+        v2: String,
+    },
+    ModApiUrl {
+        mod_id: String,
+    },
+    ModValidateAssetUrl {
+        url: String,
+    },
+    ModFilterPreferences {
+        preferences: Vec<Value>,
+        current_os: String,
+    },
+    ModBuildStylesheet {
+        timestamp: String,
+        mods: Vec<ModStylesheetEntry>,
+    },
+    RssValidRoot {
+        local_name: Option<String>,
+    },
+    RssIsHttpUrl {
+        url: String,
+    },
+    RssFilterItems {
+        items: Vec<RssItemCandidate>,
+        time_range: f64,
+        cutoff_time: f64,
+        max_items: usize,
+    },
+    RssOptions {
+        max_items: i64,
+        time_range: i64,
+    },
+    GithubBuildQueries {
+        input: GithubQueryInput,
+    },
+    GithubOptions {
+        input: GithubOptionsInput,
+    },
+    GithubParseIssuePath {
+        pathname: String,
     },
 }
 
@@ -284,7 +411,17 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
         } => json!(options.skip(startup_ready)),
         Request::Matches { uri, route } => json!(route.matches_with_regex(&uri, regex)),
         Request::Split { tabs, grid_type } => json!(calculate_layout_tree(&tabs, grid_type)?),
-        Request::Arrange { tree } => json!(tree.arrange()),
+        Request::Arrange { tree, root_inset } => {
+            json!(tree.arrange_from(root_inset.unwrap_or(Inset::FULL)))
+        }
+        Request::SplitResize {
+            sizes,
+            index,
+            movement,
+            minimum,
+        } => json!(zen_core::split::resize_sizes(
+            &sizes, index, movement, minimum
+        )?),
         Request::Move {
             mut tree,
             tab,
@@ -378,6 +515,23 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
             accent,
             is_dark_mode
         )),
+        Request::GradientHslToRgb { h, s, l } => json!(zen_core::gradient::hsl_to_rgb(h, s, l)),
+        Request::GradientRgbToHsl { r, g, b } => json!(zen_core::gradient::rgb_to_hsl(r, g, b)),
+        Request::GradientHsbToRgb {
+            hue,
+            saturation,
+            brightness,
+        } => json!(zen_core::gradient::hsb_to_rgb(hue, saturation, brightness)),
+        Request::GradientHexToRgb { hex } => json!(zen_core::gradient::hex_to_rgb(&hex)?),
+        Request::GradientInitialPosition { rgb } => {
+            json!(zen_core::gradient::calculate_initial_position(rgb))
+        }
+        Request::GradientPrimaryColorIndex { is_primary } => {
+            json!(zen_core::gradient::primary_color_index(&is_primary))
+        }
+        Request::GradientInterpolateWavePath { progress } => {
+            json!(zen_core::gradient::interpolate_wave_path(progress))
+        }
         Request::LearnerRecord { inputs, input, now } => {
             json!(zen_core::urlbar::learner_record(&inputs, &input, now))
         }
@@ -444,6 +598,20 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
             json!(zen_core::share::prune_share_cache(&entries, now_ms))
         }
         Request::ShareHttpErrorCode { status } => json!(zen_core::share::http_error_code(status)),
+        Request::ShareIsShareableUrl { url } => json!(zen_core::share::is_shareable_url(&url)),
+        Request::ShareIsShareableIcon { icon } => json!(zen_core::share::is_shareable_icon(&icon)),
+        Request::ShareIsFolderIcon { icon } => json!(zen_core::share::is_folder_icon(&icon)),
+        Request::ShareSerializeIcon { icon } => {
+            json!(zen_core::share::serialize_share_icon(icon.as_deref()))
+        }
+        Request::ShareParseCssColor { value } => json!(zen_core::share::parse_css_color(&value)),
+        Request::ShareSerializeTheme { theme } => json!(zen_core::share::serialize_theme(&theme)),
+        Request::ShareCreateErrorDesc { code } => {
+            json!(zen_core::share::create_error_description(code.as_deref()))
+        }
+        Request::ShareImportErrorDesc { code } => {
+            json!(zen_core::share::import_error_description(code.as_deref()))
+        }
         Request::SyncIconUrl { icon } => json!(zen_core::sync::syncable_icon_url(icon.as_deref())),
         Request::SyncCanonicalJson { raw_json } => {
             let value: Value =
@@ -469,6 +637,16 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
             &pending,
             &applied_at_stamp
         )),
+        Request::SyncBuiltinId { guid } => {
+            json!(zen_core::sync::builtin_id_for_guid(guid.as_deref()))
+        }
+        Request::SyncTabMaterial { tab } => json!(tab.is_tab_record_material()),
+        Request::SyncTabSyncable {
+            tab,
+            sync_normal_tabs,
+        } => json!(tab.is_syncable(sync_normal_tabs)),
+        Request::SyncTabIdentity { input } => json!(zen_core::sync::resolve_tab_identity(&input)),
+        Request::SyncChildSequence { input } => json!(zen_core::sync::child_sequence(&input)),
         Request::ActionFuzzyScore { target, query } => {
             json!(zen_core::urlbar::calculate_fuzzy_score(&target, &query))
         }
@@ -481,6 +659,60 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
             &query,
             is_prefixed
         )),
+        Request::ModSanitizeName { name } => {
+            json!(zen_core::mods::sanitize_mod_name(name.as_deref()))
+        }
+        Request::ModSanitizeProp { property } => {
+            json!(zen_core::mods::sanitize_pref_property(property.as_deref()))
+        }
+        Request::ModCompareVersions { v1, v2 } => {
+            json!(zen_core::mods::compare_versions(&v1, &v2))
+        }
+        Request::ModApiUrl { mod_id } => json!(zen_core::mods::compose_mod_api_url(&mod_id)),
+        Request::ModValidateAssetUrl { url } => {
+            match zen_core::mods::validate_mod_asset_url(&url) {
+                Ok(()) => json!("ok"),
+                Err(reason) => json!(reason),
+            }
+        }
+        Request::ModFilterPreferences {
+            preferences,
+            current_os,
+        } => json!(zen_core::mods::filter_mod_preferences(
+            &preferences,
+            &current_os
+        )),
+        Request::ModBuildStylesheet { timestamp, mods } => {
+            json!(zen_core::mods::build_mods_stylesheet(&timestamp, &mods))
+        }
+        Request::RssValidRoot { local_name } => {
+            json!(zen_core::live_folders::is_valid_rss_root(
+                local_name.as_deref()
+            ))
+        }
+        Request::RssIsHttpUrl { url } => json!(zen_core::live_folders::is_http_or_https_url(&url)),
+        Request::RssFilterItems {
+            items,
+            time_range,
+            cutoff_time,
+            max_items,
+        } => json!(zen_core::live_folders::filter_rss_items(
+            &items,
+            time_range,
+            cutoff_time,
+            max_items
+        )),
+        Request::RssOptions {
+            max_items,
+            time_range,
+        } => zen_core::live_folders::rss_options(max_items, time_range),
+        Request::GithubBuildQueries { input } => {
+            json!(zen_core::live_folders::github_build_queries(&input))
+        }
+        Request::GithubOptions { input } => zen_core::live_folders::github_options(&input),
+        Request::GithubParseIssuePath { pathname } => {
+            json!(zen_core::live_folders::github_parse_issue_path(&pathname))
+        }
     })
 }
 

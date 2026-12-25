@@ -283,3 +283,69 @@ fn apply_verify_check_with_data_and_safety_guards() {
     assert!(!tampered.status.success());
     assert!(String::from_utf8_lossy(&tampered.stderr).contains("snapshot differs"));
 }
+
+#[test]
+fn cli_flags_accept_any_order_and_reject_invalid_combinations() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let base = seed_repo(root);
+    let initial_tokens = zen_tokens::generate(root).unwrap();
+    write_file(root, zen_tokens::CSS_REL_PATH, &initial_tokens.css);
+    write_file(root, zen_tokens::STUDIO_REL_PATH, &initial_tokens.studio);
+    git(
+        root,
+        &[
+            "add",
+            "src/zen/common/styles/zen-tokens.css",
+            "src/zen/tokens/tokens-studio.json",
+        ],
+    );
+    git(root, &["commit", "--quiet", "-m", "tokens"]);
+    let rev = git(root, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    // Help works standalone and after a subcommand.
+    for args in [&["--help"][..], &["-h"][..], &["apply", "--help"][..]] {
+        let out = run_sync(root, args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("zen-sync"));
+    }
+
+    // Invalid flag combinations fail cleanly with usage.
+    for args in [
+        &[][..],
+        &["bogus"][..],
+        &["check", "--with-data"][..],
+        &["verify", "--rev", &rev][..],
+        &["apply", "--rev"][..],
+        &["apply", "--rev", &base, "--rev", &rev][..],
+        &["apply", "--with-data", "--with-data"][..],
+        &["apply", "--unknown"][..],
+    ] {
+        let out = run_sync(root, args);
+        assert!(!out.status.success(), "expected failure for {args:?}");
+    }
+
+    // Create initial snapshot first (empty base without --with-data), then apply --with-data --rev <rev>.
+    let first = run_sync(root, &["apply", "--rev", &base]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let reversed = run_sync(root, &["apply", "--with-data", "--rev", &rev]);
+    assert!(
+        reversed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reversed.stderr)
+    );
+    let verify = run_sync(root, &["verify"]);
+    assert!(
+        verify.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}

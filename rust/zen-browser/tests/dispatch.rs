@@ -380,4 +380,196 @@ fn dispatches_every_request_variant_and_reports_invalid_json() {
             ["value"],
         100
     );
+
+    let sub_arranged = call(json!({
+        "op": "arrange",
+        "tree": {
+            "type": "splitter",
+            "direction": "column",
+            "sizeInParent": 50.0,
+            "children": [
+                { "type": "leaf", "tabId": "x", "sizeInParent": 50.0 },
+                { "type": "leaf", "tabId": "y", "sizeInParent": 50.0 }
+            ]
+        },
+        "rootInset": { "top": 0.0, "right": 50.0, "bottom": 0.0, "left": 0.0 }
+    }))["value"]
+        .clone();
+    assert_eq!(sub_arranged["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(sub_arranged["panes"][1]["inset"]["right"], 50.0);
+    assert_eq!(
+        call(json!({
+            "op": "splitResize",
+            "sizes": [50.0, 50.0],
+            "index": 0,
+            "movement": 65.0,
+            "minimum": 10.0
+        }))["value"],
+        json!([90.0, 10.0])
+    );
+
+    assert_eq!(
+        call(json!({ "op": "gradientHslToRgb", "h": 0.0, "s": 1.0, "l": 0.5 }))["value"],
+        json!([255, 0, 0])
+    );
+    assert!(
+        call(json!({ "op": "gradientRgbToHsl", "r": 255.0, "g": 0.0, "b": 0.0 }))["value"]
+            .is_array()
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "gradientHsbToRgb", "hue": 120.0, "saturation": 1.0, "brightness": 1.0 })
+        )["value"],
+        json!([0, 255, 0])
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientHexToRgb", "hex": "#abc" }))["value"],
+        json!([170, 187, 204])
+    );
+    assert!(
+        call(json!({ "op": "gradientInitialPosition", "rgb": [255.0, 0.0, 0.0] }))["value"]["x"]
+            .is_number()
+    );
+    assert_eq!(
+        call(json!({ "op": "gradientPrimaryColorIndex", "isPrimary": [false, true, false] }))["value"],
+        1
+    );
+    assert!(
+        call(json!({ "op": "gradientInterpolateWavePath", "progress": 0.5 }))["value"]
+            .as_str()
+            .unwrap()
+            .starts_with("M 51.373 ")
+    );
+
+    assert_eq!(
+        call(json!({ "op": "shareIsShareableUrl", "url": "https://example.com" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "shareIsShareableIcon", "icon": "data:image/png;base64,a" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "shareIsFolderIcon", "icon": "chrome://browser/skin/a.svg" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "shareSerializeIcon", "icon": "moz-remote-image:1?url=chrome%3A%2F%2Fa.svg" })
+        )["value"],
+        "chrome://a.svg"
+    );
+    assert_eq!(
+        call(json!({ "op": "shareParseCssColor", "value": "#102030" }))["value"],
+        json!([16.0, 32.0, 48.0])
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "shareSerializeTheme", "theme": { "type": "gradient", "gradientColors": [{ "c": "#102030" }] } })
+        )["value"]["gradientColors"][0]["c"],
+        json!([16, 32, 48])
+    );
+    assert_eq!(
+        call(json!({ "op": "shareCreateErrorDesc", "code": "rate-limited" }))["value"],
+        "zen-share-error-rate-limited-description"
+    );
+    assert_eq!(
+        call(json!({ "op": "shareImportErrorDesc", "code": "not-found" }))["value"],
+        "zen-share-import-error-dead-description"
+    );
+
+    assert_eq!(
+        call(json!({ "op": "syncBuiltinId", "guid": "builtin-2" }))["value"],
+        2
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncTabMaterial", "tab": { "hasSyncId": true, "isEmpty": false, "isGlance": false, "hasLiveFolderItemId": false, "pinned": false, "essential": false } })
+        )["value"],
+        true
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncTabSyncable", "tab": { "hasSyncId": true, "isEmpty": false, "isGlance": false, "hasLiveFolderItemId": false, "pinned": false, "essential": false }, "syncNormalTabs": false })
+        )["value"],
+        false
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncTabIdentity", "input": { "pinned": false, "essential": false, "entries": [{ "url": "https://a.example", "title": "A" }], "index": 1, "hasStaticIcon": false, "image": "" } })
+        )["value"]["url"],
+        "https://a.example"
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "syncChildSequence", "input": { "allTabs": [{ "zenSyncId": "t1", "zenWorkspace": "ws1" }], "syncableTabIds": ["t1"], "splitIds": [], "splitParents": {}, "splitWs": {}, "folders": [], "scope": { "space": "ws1" } } })
+        )["value"],
+        json!(["t1"])
+    );
+
+    assert_eq!(
+        call(json!({ "op": "modSanitizeName", "name": "My Mod 2" }))["value"],
+        "theme-My-Mod-"
+    );
+    assert_eq!(
+        call(json!({ "op": "modSanitizeProp", "property": "a.b.c" }))["value"],
+        "a-b-c"
+    );
+    assert_eq!(
+        call(json!({ "op": "modCompareVersions", "v1": "1.2", "v2": "1.10" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "modApiUrl", "modId": "m1" }))["value"],
+        "https://zen-browser.github.io/theme-store/themes/m1/theme.json"
+    );
+    assert_eq!(
+        call(json!({ "op": "modValidateAssetUrl", "url": "http://example.com" }))["value"],
+        "non-https"
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "modFilterPreferences", "preferences": [{ "property": "a", "disabledOn": ["linux"] }, { "property": "b" }], "currentOs": "linux" })
+        )["value"],
+        json!([{ "property": "b" }])
+    );
+    assert!(
+        call(json!({ "op": "modBuildStylesheet", "timestamp": "now", "mods": [] }))["value"]
+            .as_str()
+            .unwrap()
+            .contains("/* End of Zen Mods */")
+    );
+
+    assert_eq!(
+        call(json!({ "op": "rssValidRoot", "localName": "rss" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "rssIsHttpUrl", "url": "https://example.com/feed" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "rssFilterItems", "items": [{ "url": "https://a.com", "hasDate": true, "dateMs": 100.0 }], "timeRange": 50.0, "cutoffTime": 50.0, "maxItems": 5 })
+        )["value"],
+        json!([0])
+    );
+    assert_eq!(
+        call(json!({ "op": "rssOptions", "maxItems": 10, "timeRange": 0 }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "githubBuildQueries", "input": { "folderType": "issues", "isJsonApi": false, "authorMe": true, "assignedMe": false, "reviewRequested": false, "includeDrafts": true, "repoExcludes": [] } })
+        )["value"]["hasAnyFilter"],
+        true
+    );
+    assert_eq!(call(json!({ "op": "githubOptions", "input": { "folderType": "issues", "authorMe": false, "assignedMe": true, "reviewRequested": false, "includeDrafts": true, "repos": [], "repoExcludes": [] } }))["value"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        call(json!({ "op": "githubParseIssuePath", "pathname": "/o/r/issues/7" }))["value"],
+        json!({ "repo": "o/r", "number": "7" })
+    );
 }

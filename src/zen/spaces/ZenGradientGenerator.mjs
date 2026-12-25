@@ -31,45 +31,6 @@ const kBlankWindowColors = {
 // Private windows always use the same dark color.
 const kPrivateWindowColors = [[11, 10, 11]];
 
-function parseSinePath(pathStr) {
-  const points = [];
-  const commands = pathStr.match(/[MCL]\s*[\d\s.\-,]+/g);
-  if (!commands) {
-    return points;
-  }
-
-  commands.forEach(command => {
-    const type = command.charAt(0);
-    const coordsStr = command.slice(1).trim();
-    const coords = coordsStr.split(/[\s,]+/).map(Number);
-
-    switch (type) {
-      case "M":
-        points.push({ x: coords[0], y: coords[1], type: "M" });
-        break;
-      case "C":
-        if (coords.length >= 6 && coords.length % 6 === 0) {
-          for (let i = 0; i < coords.length; i += 6) {
-            points.push({
-              x1: coords[i],
-              y1: coords[i + 1],
-              x2: coords[i + 2],
-              y2: coords[i + 3],
-              x: coords[i + 4],
-              y: coords[i + 5],
-              type: "C",
-            });
-          }
-        }
-        break;
-      case "L":
-        points.push({ x: coords[0], y: coords[1], type: "L" });
-        break;
-    }
-  });
-  return points;
-}
-
 const lazy = {};
 
 ChromeUtils.defineLazyGetter(lazy, "MAX_OPACITY", () => {
@@ -116,9 +77,6 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   );
 
   #linePath = `M 51.373 27.395 L 367.037 27.395`;
-  #sinePath = `M 51.373 27.395 C 60.14 -8.503 68.906 -8.503 77.671 27.395 C 86.438 63.293 95.205 63.293 103.971 27.395 C 112.738 -8.503 121.504 -8.503 130.271 27.395 C 139.037 63.293 147.803 63.293 156.57 27.395 C 165.335 -8.503 174.101 -8.503 182.868 27.395 C 191.634 63.293 200.4 63.293 209.167 27.395 C 217.933 -8.503 226.7 -8.503 235.467 27.395 C 244.233 63.293 252.999 63.293 261.765 27.395 C 270.531 -8.503 279.297 -8.503 288.064 27.395 C 296.83 63.293 305.596 63.293 314.363 27.395 C 323.13 -8.503 331.896 -8.503 340.662 27.395 M 314.438 27.395 C 323.204 -8.503 331.97 -8.503 340.737 27.395 C 349.503 63.293 358.27 63.293 367.037 27.395`;
-
-  #sinePoints = parseSinePath(this.#sinePath);
 
   #colorPage = 0;
   #gradientsCache = new Map();
@@ -615,42 +573,11 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
    * @returns  {Array}           The RGB representation
    */
   hslToRgb(h, s, l) {
-    const { round } = Math;
-    let r, g, b;
-
-    if (s === 0) {
-      r = g = b = l; // achromatic
-    } else {
-      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-      const p = 2 * l - q;
-      r = this.hueToRgb(p, q, h + 1 / 3);
-      g = this.hueToRgb(p, q, h);
-      b = this.hueToRgb(p, q, h - 1 / 3);
-    }
-
-    return [round(r * 255), round(g * 255), round(b * 255)];
+    return zenRust("gradientHslToRgb", { h, s, l });
   }
 
   rgbToHsl(r, g, b) {
-    r /= 255;
-    g /= 255;
-    b /= 255;
-    let max = Math.max(r, g, b);
-    let min = Math.min(r, g, b);
-    let d = max - min;
-    let h;
-    if (d === 0) {
-      h = 0;
-    } else if (max === r) {
-      h = ((g - b) / d) % 6;
-    } else if (max === g) {
-      h = (b - r) / d + 2;
-    } else if (max === b) {
-      h = (r - g) / d + 4;
-    }
-    let l = (min + max) / 2;
-    let s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-    return [h * 60, s, l];
+    return zenRust("gradientRgbToHsl", { r, g, b });
   }
 
   hueToRgb(p, q, t) {
@@ -673,24 +600,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   calculateInitialPosition([r, g, b]) {
-    // This function is called before the picker is even rendered, so we hard code the dimensions
-    // important: If any sort of sizing is changed, make sure changes are reflected here
-    const padding = 0;
-    const rect = {
-      width: 364 + padding * 2,
-      height: 364 + padding * 2,
-    };
-    const centerX = rect.width / 2;
-    const centerY = rect.height / 2;
-    const radius = (rect.width - padding) / 2;
-    const [hue, saturation] = this.rgbToHsl(r, g, b);
-    const angle = (hue / 360) * 2 * Math.PI; // Convert to radians
-    const normalizedSaturation = saturation / 100; // Convert to [0, 1]
-    const x =
-      centerX + radius * normalizedSaturation * Math.cos(angle) - padding;
-    const y =
-      centerY + radius * normalizedSaturation * Math.sin(angle) - padding;
-    return { x, y };
+    return zenRust("gradientInitialPosition", { rgb: [r, g, b] });
   }
 
   getColorFromPosition(x, y, type = undefined) {
@@ -741,19 +651,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   hsbToRgb(hue, saturation, brightness) {
-    const c = brightness * saturation;
-    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
-    const m = brightness - c;
-    const sector = Math.floor((((hue % 360) + 360) % 360) / 60) % 6;
-    const [r, g, b] = [
-      [c, x, 0],
-      [x, c, 0],
-      [0, c, x],
-      [0, x, c],
-      [x, 0, c],
-      [c, 0, x],
-    ][sector];
-    return [r + m, g + m, b + m].map(v => Math.round(v * 255));
+    return zenRust("gradientHsbToRgb", { hue, saturation, brightness });
   }
 
   getJSONPos(x, y) {
@@ -1639,20 +1537,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   hexToRgb(hex) {
-    if (hex.startsWith("#")) {
-      hex = hex.substring(1);
-    }
-    if (hex.length === 3) {
-      hex = hex
-        .split("")
-        .map(char => char + char)
-        .join("");
-    }
-    return [
-      parseInt(hex.substring(0, 2), 16),
-      parseInt(hex.substring(2, 4), 16),
-      parseInt(hex.substring(4, 6), 16),
-    ];
+    return zenRust("gradientHexToRgb", { hex });
   }
 
   getAccentColorForUI(accentColor, isDarkMode) {
@@ -2081,15 +1966,10 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   getPrimaryColor(colors) {
-    const primaryColor = colors.find(color => color.isPrimary);
-    if (primaryColor) {
-      return primaryColor.c;
-    }
-    if (colors.length === 0) {
-      return undefined;
-    }
-    // Get the middle color
-    return colors[Math.floor(colors.length / 2)].c;
+    const index = zenRust("gradientPrimaryColorIndex", {
+      isPrimary: colors.map(color => Boolean(color?.isPrimary)),
+    });
+    return index === null ? undefined : colors[index].c;
   }
 
   recalculateDots(colors) {
@@ -2205,40 +2085,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   #interpolateWavePath(progress) {
-    const linePath = this.#linePath;
-    const sinePath = this.#sinePath;
-    const referenceY = 27.3;
-    if (this.#sinePoints.length === 0) {
-      return progress < 0.5 ? linePath : sinePath;
-    }
-    if (progress <= 0.001) {
-      return linePath;
-    }
-    if (progress >= 0.999) {
-      return sinePath;
-    }
-    const t = progress;
-    let newPathData = "";
-    this.#sinePoints.forEach(p => {
-      switch (p.type) {
-        case "M": {
-          const interpolatedY = referenceY + (p.y - referenceY) * t;
-          newPathData += `M ${p.x} ${interpolatedY} `;
-          break;
-        }
-        case "C": {
-          const y1 = referenceY + (p.y1 - referenceY) * t;
-          const y2 = referenceY + (p.y2 - referenceY) * t;
-          const y = referenceY + (p.y - referenceY) * t;
-          newPathData += `C ${p.x1} ${y1} ${p.x2} ${y2} ${p.x} ${y} `;
-          break;
-        }
-        case "L":
-          newPathData += `L ${p.x} ${p.y} `;
-          break;
-      }
-    });
-    return newPathData.trim();
+    return zenRust("gradientInterpolateWavePath", { progress });
   }
 
   invalidateGradientCache(uuid) {

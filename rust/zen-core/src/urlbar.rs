@@ -177,30 +177,40 @@ pub fn match_site_search(
     let keyword = typed.trim().to_lowercase();
     let domain = normalize_domain(value);
 
-    for site in sites {
-        if site.keywords.iter().any(|k| k.to_lowercase() == keyword) {
-            return Some(SiteSearchMatch::Site(site.clone()));
+    if !keyword.is_empty() {
+        for site in sites {
+            if site.keywords.iter().any(|k| k.to_lowercase() == keyword) {
+                return Some(SiteSearchMatch::Site(site.clone()));
+            }
         }
     }
-    for site in sites {
-        if site.domains.iter().any(|d| normalize_domain(d) == domain) {
-            return Some(SiteSearchMatch::Site(site.clone()));
+    if !domain.is_empty() {
+        for site in sites {
+            if site.domains.iter().any(|d| normalize_domain(d) == domain) {
+                return Some(SiteSearchMatch::Site(site.clone()));
+            }
         }
     }
-    for engine in engines {
-        if engine.name.to_lowercase() == keyword
-            || engine.aliases.iter().any(|a| a.to_lowercase() == keyword)
-        {
-            return Some(SiteSearchMatch::Engine(EngineMatch {
-                engine_name: engine.name.clone(),
-            }));
+    if !keyword.is_empty() {
+        for engine in engines {
+            if engine.name.to_lowercase() == keyword
+                || engine.aliases.iter().any(|a| a.to_lowercase() == keyword)
+            {
+                return Some(SiteSearchMatch::Engine(EngineMatch {
+                    engine_name: engine.name.clone(),
+                }));
+            }
         }
     }
-    for engine in engines {
-        if normalize_domain(&engine.search_url_domain) == domain {
-            return Some(SiteSearchMatch::Engine(EngineMatch {
-                engine_name: engine.name.clone(),
-            }));
+    if !domain.is_empty() {
+        for engine in engines {
+            if !engine.search_url_domain.is_empty()
+                && normalize_domain(&engine.search_url_domain) == domain
+            {
+                return Some(SiteSearchMatch::Engine(EngineMatch {
+                    engine_name: engine.name.clone(),
+                }));
+            }
         }
     }
     None

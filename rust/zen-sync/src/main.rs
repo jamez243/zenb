@@ -85,9 +85,16 @@ fn review_hint(path: &str) -> &'static str {
     {
         " -> zen-core::boosts"
     } else if path == "src/zen/share/ZenShareClient.sys.mjs"
+        || path == "src/zen/share/ZenShareManager.mjs"
         || path == "src/zen/share/share.schema.json"
     {
         " -> zen-core::share"
+    } else if path == "src/zen/mods/ZenMods.mjs" {
+        " -> zen-core::mods"
+    } else if path == "src/zen/live-folders/providers/RssLiveFolder.sys.mjs"
+        || path == "src/zen/live-folders/providers/GithubLiveFolder.sys.mjs"
+    {
+        " -> zen-core::live_folders"
     } else if path == "src/zen/sync/ZenSpacesSyncModel.sys.mjs" {
         " -> zen-core::sync"
     } else if path == "src/zen/spaces/ZenGradientGenerator.mjs" {
@@ -234,30 +241,59 @@ fn validate_and_apply(
 }
 
 fn run() -> Result<()> {
-    let mut args: Vec<_> = std::env::args().skip(1).collect();
-    let with_data = args.last().is_some_and(|s| s == "--with-data");
-    if with_data {
-        args.pop();
-    }
-    let mode = args.first().map(String::as_str).unwrap_or("");
-    if matches!(mode, "-h" | "--help") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+    {
         println!("{USAGE}");
         return Ok(());
     }
-    if !matches!(mode, "check" | "apply" | "verify") || (with_data && mode != "apply") {
+    let Some(mode) = args.first().map(String::as_str) else {
         return Err(USAGE.into());
+    };
+    if !matches!(mode, "check" | "apply" | "verify") {
+        return Err(USAGE.into());
+    }
+    let mut with_data = false;
+    let mut rev_arg: Option<String> = None;
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--with-data" => {
+                if mode != "apply" || with_data {
+                    return Err(USAGE.into());
+                }
+                with_data = true;
+                idx += 1;
+            }
+            "--rev" => {
+                if mode == "verify" || rev_arg.is_some() {
+                    return Err(USAGE.into());
+                }
+                let Some(value) = args.get(idx + 1) else {
+                    return Err(USAGE.into());
+                };
+                if value.starts_with('-') {
+                    return Err(USAGE.into());
+                }
+                rev_arg = Some(value.clone());
+                idx += 2;
+            }
+            _ => return Err(USAGE.into()),
+        }
     }
     let root = String::from_utf8(git(&["rev-parse", "--show-toplevel"])?)?;
     std::env::set_current_dir(root.trim_end())?;
 
     // A fresh clone of the fork may not have the previously translated
     // upstream commit yet. Fetch its history before checking the baseline.
-    let target = match (mode, &args[1..]) {
-        ("verify", []) => None,
-        ("verify", _) => return Err(USAGE.into()),
-        (_, []) => Some(upstream()?),
-        (_, [flag, rev]) if flag == "--rev" => Some(rev.clone()),
-        _ => return Err(USAGE.into()),
+    let target = if mode == "verify" {
+        None
+    } else if let Some(rev) = rev_arg {
+        Some(rev)
+    } else {
+        Some(upstream()?)
     };
 
     let reviewed = fs::read_to_string(REVIEWED)?;

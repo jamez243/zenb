@@ -77,7 +77,24 @@ pub fn generate(root: &Path) -> Result<usize, Box<dyn Error>> {
     added.push("\t</array>".to_owned());
 
     let before = &lines[anchor - 2..=anchor];
-    let after = &lines[anchor + 1..anchor + 4];
+    let mut after_start = anchor + 1;
+    if lines.get(after_start) == Some(&"\t<key>CFBundleLocalizations</key>") {
+        let mut cursor = after_start + 1;
+        while cursor < lines.len() && lines[cursor] != "\t</array>" {
+            cursor += 1;
+        }
+        if cursor >= lines.len() {
+            return Err(format!(
+                "Existing CFBundleLocalizations block in {TEMPLATE_REL} is missing </array>"
+            )
+            .into());
+        }
+        after_start = cursor + 1;
+    }
+    if after_start + 3 > lines.len() {
+        return Err(format!("{ANCHOR:?} lacks surrounding context lines in {TEMPLATE_REL}").into());
+    }
+    let after = &lines[after_start..after_start + 3];
     let start = anchor - 1;
     let old_count = before.len() + after.len();
 
@@ -137,4 +154,62 @@ pub fn check(root: &Path) -> Result<usize, Box<dyn Error>> {
         msg.push_str("\n  same locales, different order");
     }
     Err(msg.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "zen-localizations-test-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn generate_is_idempotent_on_already_patched_template() {
+        let dir = TempDir::new();
+        let root = dir.0.as_path();
+        let lang_path = root.join(LANGUAGES_REL);
+        fs::create_dir_all(lang_path.parent().unwrap()).unwrap();
+        fs::write(&lang_path, "fr\nzh-CN\nzh-TW\n").unwrap();
+
+        let template_path = root.join(TEMPLATE_REL);
+        fs::create_dir_all(template_path.parent().unwrap()).unwrap();
+        fs::write(
+            &template_path,
+            "<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>English</string>\n\t<key>CFBundleDocumentTypes</key>\n\t<array>\n\t\t<dict>\n",
+        )
+        .unwrap();
+        assert_eq!(generate(root).unwrap(), 4);
+        let unpatched = fs::read_to_string(root.join(PATCH_REL)).unwrap();
+
+        fs::write(
+            &template_path,
+            "<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>English</string>\n\t<key>CFBundleLocalizations</key>\n\t<array>\n\t\t<string>en</string>\n\t\t<string>fr</string>\n\t</array>\n\t<key>CFBundleDocumentTypes</key>\n\t<array>\n\t\t<dict>\n",
+        )
+        .unwrap();
+        assert_eq!(generate(root).unwrap(), 4);
+        let patched = fs::read_to_string(root.join(PATCH_REL)).unwrap();
+        assert_eq!(patched, unpatched);
+        assert_eq!(check(root).unwrap(), 4);
+    }
 }

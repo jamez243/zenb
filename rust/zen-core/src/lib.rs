@@ -6,6 +6,8 @@ pub mod boosts;
 pub mod crypto;
 pub mod gradient;
 pub mod kbs;
+pub mod live_folders;
+pub mod mods;
 pub mod share;
 pub mod split;
 pub mod sync;

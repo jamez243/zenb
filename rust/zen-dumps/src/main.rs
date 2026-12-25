@@ -10,6 +10,14 @@ const DUMPS_FOLDER: &str = "configs/dumps";
 const ENGINE_DUMPS_FOLDER: &str = "engine/services/settings/dumps/main";
 
 fn run() -> Result<(), Box<dyn Error>> {
+    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => {}
+        [flag] if flag == "-h" || flag == "--help" => {
+            println!("usage: zen-dumps");
+            return Ok(());
+        }
+        _ => return Err("usage: zen-dumps".into()),
+    }
     let mut entries: Vec<_> = fs::read_dir(DUMPS_FOLDER)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(|e| e.file_name());
 

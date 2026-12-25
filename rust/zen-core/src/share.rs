@@ -609,3 +609,297 @@ pub fn validate_share_document(doc: &Value) -> ShareValidationResult {
         errors,
     }
 }
+
+/// Checks `^https?://` case-insensitively.
+pub fn is_shareable_url(url: &str) -> bool {
+    url.len() >= 7
+        && (url[..7].eq_ignore_ascii_case("http://")
+            || (url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")))
+}
+
+/// Checks `^(data:|chrome:)`.
+pub fn is_shareable_icon(icon: &str) -> bool {
+    icon.starts_with("data:") || icon.starts_with("chrome:")
+}
+
+/// Checks `^chrome://`.
+pub fn is_folder_icon(icon: &str) -> bool {
+    icon.starts_with("chrome://")
+}
+
+/// Unwraps `moz-remote-image:` `?url=` if present, then keeps only `data:` / `chrome:` icons.
+pub fn serialize_share_icon(raw_icon: Option<&str>) -> String {
+    let Some(raw) = raw_icon else {
+        return String::new();
+    };
+    let resolved = if raw.starts_with("moz-remote-image:") {
+        match crate::sync::extract_query_param(raw, "url") {
+            Some(url) => url,
+            None => return String::new(),
+        }
+    } else {
+        raw.to_owned()
+    };
+    if is_shareable_icon(&resolved) {
+        resolved
+    } else {
+        String::new()
+    }
+}
+
+/// Parses `#rgb`, `#rrggbb`, or the first 3 numeric runs in a CSS color string.
+pub fn parse_css_color(value: &str) -> Option<[f64; 3]> {
+    let trimmed = value.trim();
+    if let Some(hex) = trimmed.strip_prefix('#')
+        && (hex.len() == 3 || hex.len() == 6)
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        let full = if hex.len() == 3 {
+            let mut expanded = String::with_capacity(6);
+            for ch in hex.chars() {
+                expanded.push(ch);
+                expanded.push(ch);
+            }
+            expanded
+        } else {
+            hex.to_owned()
+        };
+        let r = u8::from_str_radix(&full[0..2], 16).ok()? as f64;
+        let g = u8::from_str_radix(&full[2..4], 16).ok()? as f64;
+        let b = u8::from_str_radix(&full[4..6], 16).ok()? as f64;
+        return Some([r, g, b]);
+    }
+
+    let bytes = value.as_bytes();
+    let mut nums = Vec::with_capacity(3);
+    let mut i = 0;
+    while i < bytes.len() && nums.len() < 3 {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if let Ok(n) = value[start..i].parse::<f64>()
+            && n.is_finite()
+        {
+            nums.push(n);
+        }
+    }
+    (nums.len() == 3).then(|| [nums[0], nums[1], nums[2]])
+}
+
+fn json_number_to_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        Value::Null => Some(0.0),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Some(0.0)
+            } else {
+                trimmed.parse::<f64>().ok().filter(|v| v.is_finite())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn js_stringify_scalar(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => value.to_string(),
+    }
+}
+
+fn serialize_gradient_color(color: &Value) -> Option<Value> {
+    let obj = color.as_object()?;
+    let c_val = obj.get("c")?;
+    let c = match c_val {
+        Value::String(s) => parse_css_color(s)?,
+        Value::Array(arr) => {
+            if arr.len() < 3 {
+                return None;
+            }
+            let r = json_number_to_f64(&arr[0])?;
+            let g = json_number_to_f64(&arr[1])?;
+            let b = json_number_to_f64(&arr[2])?;
+            [r, g, b]
+        }
+        _ => return None,
+    };
+    let color_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    let c_json: Vec<Value> = c
+        .into_iter()
+        .map(|n| {
+            if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
+                serde_json::json!(n as i64)
+            } else {
+                serde_json::json!(n)
+            }
+        })
+        .collect();
+    let mut out = Map::new();
+    out.insert("c".to_owned(), Value::Array(c_json));
+    out.insert("type".to_owned(), Value::String(color_type.to_owned()));
+    if let Some(Value::Bool(v)) = obj.get("isCustom") {
+        out.insert("isCustom".to_owned(), Value::Bool(*v));
+    }
+    if let Some(Value::Bool(v)) = obj.get("isPrimary") {
+        out.insert("isPrimary".to_owned(), Value::Bool(*v));
+    }
+    if let Some(Value::String(v)) = obj.get("algorithm") {
+        out.insert("algorithm".to_owned(), Value::String(v.clone()));
+    }
+    if let Some(lightness) = obj.get("lightness")
+        && !lightness.is_null()
+    {
+        out.insert(
+            "lightness".to_owned(),
+            Value::String(js_stringify_scalar(lightness)),
+        );
+    }
+    if let Some(pos) = obj.get("position").and_then(Value::as_object)
+        && let (Some(x), Some(y)) = (
+            pos.get("x")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite()),
+            pos.get("y")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite()),
+        )
+    {
+        let mut p = Map::new();
+        p.insert("x".to_owned(), serde_json::json!(x));
+        p.insert("y".to_owned(), serde_json::json!(y));
+        out.insert("position".to_owned(), Value::Object(p));
+    }
+    Some(Value::Object(out))
+}
+
+/// Serializes a workspace gradient theme for sharing, stripping `opacity` and `texture`.
+pub fn serialize_theme(theme: &Value) -> Option<Value> {
+    let obj = theme.as_object()?;
+    if obj.get("type").and_then(Value::as_str) != Some("gradient") {
+        return None;
+    }
+    let colors = obj.get("gradientColors")?.as_array()?;
+    let serialized: Vec<Value> = colors.iter().filter_map(serialize_gradient_color).collect();
+    if serialized.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "type": "gradient",
+        "gradientColors": serialized,
+    }))
+}
+
+pub fn create_error_description(code: Option<&str>) -> &'static str {
+    match code {
+        Some("auth") => "zen-share-error-auth-description",
+        Some("too-large") => "zen-share-error-too-large-description",
+        Some("rate-limited") => "zen-share-error-rate-limited-description",
+        Some("network") => "zen-share-error-network-description",
+        Some("empty") => "zen-share-error-empty-description",
+        _ => "zen-share-error-server-description",
+    }
+}
+
+pub fn import_error_description(code: Option<&str>) -> &'static str {
+    match code {
+        Some("not-found") => "zen-share-import-error-dead-description",
+        Some("invalid-document") => "zen-share-import-error-invalid-description",
+        _ => "zen-share-error-network-description",
+    }
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn serializes_theme_colors_icons_and_error_descriptions() {
+        assert!(is_shareable_url("https://example.com/"));
+        assert!(is_shareable_url("HTTP://example.com/"));
+        assert!(!is_shareable_url("about:preferences"));
+        assert!(is_shareable_icon("data:image/png;base64,abc"));
+        assert!(is_shareable_icon("chrome://browser/skin/icon.svg"));
+        assert!(!is_shareable_icon("https://evil.example/icon.png"));
+        assert!(is_folder_icon("chrome://browser/skin/folder.svg"));
+        assert!(!is_folder_icon("data:image/svg+xml,<svg/>"));
+
+        assert_eq!(
+            serialize_share_icon(Some(
+                "moz-remote-image:1?url=data%3Aimage%2Fsvg%2Bxml%3B%3Csvg%2F%3E&pid=2"
+            )),
+            "data:image/svg+xml;<svg/>"
+        );
+        assert_eq!(
+            serialize_share_icon(Some("moz-remote-image:1?url=https%3A%2F%2Fevil.example")),
+            ""
+        );
+
+        assert_eq!(parse_css_color("#102030"), Some([16.0, 32.0, 48.0]));
+        assert_eq!(parse_css_color(" #abc "), Some([170.0, 187.0, 204.0]));
+        assert_eq!(parse_css_color("rgb(12, 34, 56)"), Some([12.0, 34.0, 56.0]));
+        assert_eq!(parse_css_color("color-mix(in srgb, red, blue)"), None);
+
+        let theme = json!({
+            "type": "gradient",
+            "opacity": 0.7,
+            "texture": 0.3,
+            "gradientColors": [
+                { "c": [10, 20, 30], "type": "explicit", "isPrimary": true, "lightness": 50 },
+                { "c": "#102030", "isCustom": true, "type": "custom" },
+                { "c": "color-mix(in srgb, red, blue)", "isCustom": true, "type": "custom" }
+            ]
+        });
+        let out = serialize_theme(&theme).unwrap();
+        assert!(out.get("opacity").is_none());
+        assert!(out.get("texture").is_none());
+        let colors = out["gradientColors"].as_array().unwrap();
+        assert_eq!(colors.len(), 2);
+        assert_eq!(colors[0]["lightness"], "50");
+        assert_eq!(colors[1]["c"], json!([16, 32, 48]));
+        let doc = json!({ "version": "1", "shared": { "type": "space", "name": "S", "items": [], "theme": out } });
+        assert!(validate_share_document(&doc).valid);
+
+        assert_eq!(
+            create_error_description(Some("auth")),
+            "zen-share-error-auth-description"
+        );
+        assert_eq!(
+            create_error_description(Some("empty")),
+            "zen-share-error-empty-description"
+        );
+        assert_eq!(
+            create_error_description(Some("weird")),
+            "zen-share-error-server-description"
+        );
+        assert_eq!(
+            import_error_description(Some("not-found")),
+            "zen-share-import-error-dead-description"
+        );
+        assert_eq!(
+            import_error_description(Some("invalid-document")),
+            "zen-share-import-error-invalid-description"
+        );
+        assert_eq!(
+            import_error_description(None),
+            "zen-share-error-network-description"
+        );
+    }
+}

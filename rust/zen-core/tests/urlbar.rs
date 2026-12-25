@@ -63,11 +63,18 @@ fn site_search_normalizes_encodes_and_prioritizes_matches() {
         search_url: url.into(),
         color: "#ff0033".into(),
     }];
-    let engines = vec![EngineInput {
-        name: "Zen Engine".into(),
-        aliases: vec!["ze".into()],
-        search_url_domain: "zen-engine.example.com".into(),
-    }];
+    let engines = vec![
+        EngineInput {
+            name: "Zen Engine".into(),
+            aliases: vec!["ze".into()],
+            search_url_domain: "zen-engine.example.com".into(),
+        },
+        EngineInput {
+            name: "Empty Domain Engine".into(),
+            aliases: vec!["".into()],
+            search_url_domain: "".into(),
+        },
+    ];
 
     assert!(matches!(
         match_site_search("YT", "other", &sites, &engines),
@@ -86,6 +93,8 @@ fn site_search_normalizes_encodes_and_prioritizes_matches() {
         Some(SiteSearchMatch::Engine(e)) if e.engine_name == "Zen Engine"
     ));
     assert!(match_site_search("hello", "youtube.com/watch", &sites, &engines).is_none());
+    assert!(match_site_search("", "", &sites, &engines).is_none());
+    assert!(match_site_search("   ", "   ", &sites, &engines).is_none());
 }
 
 #[test]

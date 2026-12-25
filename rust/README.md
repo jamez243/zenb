@@ -7,10 +7,10 @@ This workspace hosts the Rust ports of pure Zen Browser logic, build/maintenance
 | Crate | Purpose |
 | --- | --- |
 | `zen-routing` | Pure Space Routing rules, URL normalization, tab skip checks, container override policy, and cached routing table evaluation (uses Gecko's `RegExp` on `wasm32` so regex engine stays out of the Wasm bundle). |
-| `zen-core` | Split-view layout tree construction/geometry/resize/move math (`ZenViewSplitter.mjs`), Boosts Oklab color filtering (`nsZenBoostsColorFilter.cpp`) and share/CSS/selector/filename sanitization (`ZenBoostsManager.sys.mjs`), zero-dependency SHA-256/base64/canonical JSON (`crypto`), share URL/schema/hash/cache logic (`ZenShareClient.sys.mjs`), Spaces Sync icon/digest/diff logic (`ZenSpacesSyncModel.sys.mjs`), workspace gradient/Oklab/Display-P3/contrast math (`ZenGradientGenerator.mjs`), URL bar learner/site-search/action-scoring logic (`ZenUBResultsLearner.sys.mjs`, `ZenSiteSearch.sys.mjs`, `ZenUBActionsProvider.sys.mjs`), and keyboard shortcut modifier/conflict logic (`ZenKeyboardShortcuts.sys.mjs`). |
-| `zen-tokens` | Compiles `src/zen/tokens/**/*.tokens.json` into `zen-tokens.css`, `tokens-studio.json`, and Rust token tables (`--check` verifies byte-for-byte parity). |
-| `zen-dumps` | Filters `configs/dumps/*.json` into Firefox remote settings dumps (`scripts/update_service_dumps.py` replacement). |
-| `zen-localizations` | Maintains `CFBundleLocalizations` in `src/browser/app/macbuild/Contents/Info-plist-in.patch` (`scripts/update_mac_localizations.py` replacement). |
+| `zen-core` | Split-view layout tree construction/geometry/resize/move math (`ZenViewSplitter.mjs`), Boosts Oklab color filtering (`nsZenBoostsColorFilter.cpp`) and share/CSS/selector/filename sanitization (`ZenBoostsManager.sys.mjs`), zero-dependency SHA-256/base64/canonical JSON (`crypto`), share URL/schema/hash/cache/manager logic (`ZenShareClient.sys.mjs`, `ZenShareManager.mjs`), Zen Mods sanitization/versioning/URL/OS-filter/stylesheet assembly (`ZenMods.mjs`), RSS and GitHub live-folder filtering/query/options logic (`RssLiveFolder.sys.mjs`, `GithubLiveFolder.sys.mjs`), Spaces Sync icon/digest/diff/projection logic (`ZenSpacesSyncModel.sys.mjs`), workspace gradient/Oklab/Display-P3/contrast/HSL/HSB/hex/wave math (`ZenGradientGenerator.mjs`), URL bar learner/site-search/action-scoring logic (`ZenUBResultsLearner.sys.mjs`, `ZenSiteSearch.sys.mjs`, `ZenUBActionsProvider.sys.mjs`), and keyboard shortcut modifier/conflict logic (`ZenKeyboardShortcuts.sys.mjs`). |
+| `zen-tokens` | Compiles `src/zen/tokens/**/*.tokens.json` into `zen-tokens.css`, `tokens-studio.json`, and Rust token tables (`--check` verifies byte-for-byte parity; supports `--help`). |
+| `zen-dumps` | Filters `configs/dumps/*.json` into Firefox remote settings dumps (`scripts/update_service_dumps.py` replacement; supports `--help`). |
+| `zen-localizations` | Maintains `CFBundleLocalizations` in `src/browser/app/macbuild/Contents/Info-plist-in.patch` idempotently on both unpatched and patched templates (`scripts/update_mac_localizations.py` replacement; supports `--check` and `--help`). |
 | `zen-generate` | Translates `surfer.json`, `prefs/**/*.yaml`, `src/zen/urlbar/ZenSiteSearchDump.json`, and the `ZenUpdates.mjs` notification policy (fail-closed) into deterministic Rust source. |
 | `zen-upstream` | Holds the generated upstream snapshot (`src/generated.rs`) separately from fork overrides. |
 | `zen-sync` | Tracks `zen-browser/desktop` `dev`, validates/applies supported Rust and data updates (`prefs/`, `src/zen/tokens/`, `src/zen/urlbar/ZenSiteSearchDump.json`) without checking out untrusted upstream code, and flags remaining diffs for manual review with crate hints. |
@@ -32,7 +32,7 @@ cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets 
 
 ## Upstream Synchronization (`zen-sync`)
 
-`rust/reviewed-revision` tracks the last upstream `zen-browser/desktop` `dev` commit manually reviewed for JS, C++, patch, and asset changes. `rust/zen-upstream/src/generated.rs` records the upstream commit SHA used to generate the snapshot.
+`rust/reviewed-revision` tracks the last upstream `zen-browser/desktop` `dev` commit manually reviewed for JS, C++, patch, and asset changes. `rust/zen-upstream/src/generated.rs` records the upstream commit SHA used to generate the snapshot. Flags (`--rev <sha>`, `--with-data`, `-h`/`--help`) may be passed in any order:
 
 ```bash
 npm run zen:sync -- check                          # Fetch upstream dev and report translatable + review items
@@ -40,9 +40,9 @@ npm run zen:sync -- verify                         # Verify generated.rs matches
 npm run zen:sync -- apply                          # Regenerate and validate generated.rs from upstream dev
 npm run zen:sync -- apply --with-data              # Also sync prefs/, tokens/, and ZenSiteSearchDump.json (refuses dirty local files)
 npm run zen:sync -- check --rev <40-hex-sha>       # Check against a locally available commit SHA
-npm run zen:sync -- apply --rev <40-hex-sha>       # Apply from a locally available commit SHA
+npm run zen:sync -- apply --with-data --rev <sha>  # Apply snapshot and data from a locally available commit SHA
 ```
 
-Changes to `src/zen/common/modules/ZenUpdates.mjs` are parsed strictly: if constants or the notification guard change, generation fails closed until `zen-generate` is updated. Changes to `src/zen/urlbar/ZenSiteSearchDump.json` are validated for non-empty unique IDs, `https://` URLs containing `{searchTerms}`, and `#rrggbb` colors. Changes to `surfer.json`, JS, C++, patches, and assets always appear under `Review` with crate hints (including `ZenGradientGenerator.mjs`, `ZenSiteSearch.sys.mjs`, `ZenUBResultsLearner.sys.mjs`, `ZenUBActionsProvider.sys.mjs`, `ZenKeyboardShortcuts.sys.mjs`, `ZenBoostsManager.sys.mjs`, `ZenShareClient.sys.mjs`, `share.schema.json`, and `ZenSpacesSyncModel.sys.mjs`) so automated updates never silently acknowledge unported behavior.
+Changes to `src/zen/common/modules/ZenUpdates.mjs` are parsed strictly: if constants or the notification guard change, generation fails closed until `zen-generate` is updated. Changes to `src/zen/urlbar/ZenSiteSearchDump.json` are validated for non-empty unique IDs, `https://` URLs containing `{searchTerms}`, and `#rrggbb` colors. Changes to `surfer.json`, JS, C++, patches, and assets always appear under `Review` with crate hints (including `ZenGradientGenerator.mjs`, `ZenSiteSearch.sys.mjs`, `ZenUBResultsLearner.sys.mjs`, `ZenUBActionsProvider.sys.mjs`, `ZenKeyboardShortcuts.sys.mjs`, `ZenBoostsManager.sys.mjs`, `ZenShareClient.sys.mjs`, `ZenShareManager.mjs`, `share.schema.json`, `ZenMods.mjs`, `RssLiveFolder.sys.mjs`, `GithubLiveFolder.sys.mjs`, and `ZenSpacesSyncModel.sys.mjs`) so automated updates never silently acknowledge unported behavior.
 
 The GitHub Actions workflow `.github/workflows/zen-rust.yml` runs the PR test suite and checks upstream `dev` daily, opening a PR on `automation/zen-rust-<sha>` whenever verified declarative updates are available.

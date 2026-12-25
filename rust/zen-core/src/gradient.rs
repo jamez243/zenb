@@ -755,3 +755,281 @@ pub fn build_gradient(
     ));
     layers.join(", ")
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+const LINE_PATH: &str = "M 51.373 27.395 L 367.037 27.395";
+const SINE_PATH: &str = "M 51.373 27.395 C 60.14 -8.503 68.906 -8.503 77.671 27.395 C 86.438 63.293 95.205 63.293 103.971 27.395 C 112.738 -8.503 121.504 -8.503 130.271 27.395 C 139.037 63.293 147.803 63.293 156.57 27.395 C 165.335 -8.503 174.101 -8.503 182.868 27.395 C 191.634 63.293 200.4 63.293 209.167 27.395 C 217.933 -8.503 226.7 -8.503 235.467 27.395 C 244.233 63.293 252.999 63.293 261.765 27.395 C 270.531 -8.503 279.297 -8.503 288.064 27.395 C 296.83 63.293 305.596 63.293 314.363 27.395 C 323.13 -8.503 331.896 -8.503 340.662 27.395 M 314.438 27.395 C 323.204 -8.503 331.97 -8.503 340.737 27.395 C 349.503 63.293 358.27 63.293 367.037 27.395";
+
+const SINE_SEGMENTS: &[SineSegment] = &[
+    SineSegment::Move {
+        x: 51.373,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 60.14,
+        y1: -8.503,
+        x2: 68.906,
+        y2: -8.503,
+        x: 77.671,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 86.438,
+        y1: 63.293,
+        x2: 95.205,
+        y2: 63.293,
+        x: 103.971,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 112.738,
+        y1: -8.503,
+        x2: 121.504,
+        y2: -8.503,
+        x: 130.271,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 139.037,
+        y1: 63.293,
+        x2: 147.803,
+        y2: 63.293,
+        x: 156.57,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 165.335,
+        y1: -8.503,
+        x2: 174.101,
+        y2: -8.503,
+        x: 182.868,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 191.634,
+        y1: 63.293,
+        x2: 200.4,
+        y2: 63.293,
+        x: 209.167,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 217.933,
+        y1: -8.503,
+        x2: 226.7,
+        y2: -8.503,
+        x: 235.467,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 244.233,
+        y1: 63.293,
+        x2: 252.999,
+        y2: 63.293,
+        x: 261.765,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 270.531,
+        y1: -8.503,
+        x2: 279.297,
+        y2: -8.503,
+        x: 288.064,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 296.83,
+        y1: 63.293,
+        x2: 305.596,
+        y2: 63.293,
+        x: 314.363,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 323.13,
+        y1: -8.503,
+        x2: 331.896,
+        y2: -8.503,
+        x: 340.662,
+        y: 27.395,
+    },
+    SineSegment::Move {
+        x: 314.438,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 323.204,
+        y1: -8.503,
+        x2: 331.97,
+        y2: -8.503,
+        x: 340.737,
+        y: 27.395,
+    },
+    SineSegment::Cubic {
+        x1: 349.503,
+        y1: 63.293,
+        x2: 358.27,
+        y2: 63.293,
+        x: 367.037,
+        y: 27.395,
+    },
+];
+
+enum SineSegment {
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Cubic {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        x: f64,
+        y: f64,
+    },
+}
+
+pub fn hsb_to_rgb(hue: f64, saturation: f64, brightness: f64) -> [i64; 3] {
+    let c = brightness * saturation;
+    let x = c * (1.0 - (((hue / 60.0) % 2.0) - 1.0).abs());
+    let m = brightness - c;
+    let sector = ((((hue % 360.0) + 360.0) % 360.0) / 60.0).floor() as usize % 6;
+    let (r, g, b) = match sector {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [
+        round_js((r + m) * 255.0) as i64,
+        round_js((g + m) * 255.0) as i64,
+        round_js((b + m) * 255.0) as i64,
+    ]
+}
+
+pub fn hex_to_rgb(hex: &str) -> Result<[i64; 3], &'static str> {
+    let stripped = hex.strip_prefix('#').unwrap_or(hex);
+    let expanded = if stripped.len() == 3 {
+        let mut s = String::with_capacity(6);
+        for ch in stripped.chars() {
+            s.push(ch);
+            s.push(ch);
+        }
+        s
+    } else {
+        stripped.to_owned()
+    };
+    if expanded.len() < 6 {
+        return Err("invalid hex color");
+    }
+    let r = i64::from_str_radix(&expanded[0..2], 16).map_err(|_| "invalid hex color")?;
+    let g = i64::from_str_radix(&expanded[2..4], 16).map_err(|_| "invalid hex color")?;
+    let b = i64::from_str_radix(&expanded[4..6], 16).map_err(|_| "invalid hex color")?;
+    Ok([r, g, b])
+}
+
+pub fn calculate_initial_position([r, g, b]: [f64; 3]) -> Point {
+    let width = 364.0;
+    let center_x = width / 2.0;
+    let center_y = width / 2.0;
+    let radius = width / 2.0;
+    let [hue, saturation, _] = rgb_to_hsl(r, g, b);
+    let angle = (hue / 360.0) * 2.0 * std::f64::consts::PI;
+    let normalized_saturation = saturation / 100.0;
+    Point {
+        x: center_x + radius * normalized_saturation * angle.cos(),
+        y: center_y + radius * normalized_saturation * angle.sin(),
+    }
+}
+
+pub fn primary_color_index(is_primary: &[bool]) -> Option<usize> {
+    if let Some(idx) = is_primary.iter().position(|&flag| flag) {
+        return Some(idx);
+    }
+    (!is_primary.is_empty()).then_some(is_primary.len() / 2)
+}
+
+fn clean_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+pub fn interpolate_wave_path(progress: f64) -> String {
+    if progress <= 0.001 {
+        return LINE_PATH.to_owned();
+    }
+    if progress >= 0.999 {
+        return SINE_PATH.to_owned();
+    }
+    let reference_y = 27.3;
+    let mut parts = Vec::with_capacity(SINE_SEGMENTS.len());
+    for seg in SINE_SEGMENTS {
+        match *seg {
+            SineSegment::Move { x, y } => {
+                let iy = clean_zero(reference_y + (y - reference_y) * progress);
+                parts.push(format!("M {} {iy}", clean_zero(x)));
+            }
+            SineSegment::Cubic {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => {
+                let iy1 = clean_zero(reference_y + (y1 - reference_y) * progress);
+                let iy2 = clean_zero(reference_y + (y2 - reference_y) * progress);
+                let iy = clean_zero(reference_y + (y - reference_y) * progress);
+                parts.push(format!(
+                    "C {} {iy1} {} {iy2} {} {iy}",
+                    clean_zero(x1),
+                    clean_zero(x2),
+                    clean_zero(x)
+                ));
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    #[test]
+    fn converts_hsl_hsb_hex_initial_pos_primary_and_wave() {
+        assert_eq!(hsl_to_rgb(0.0, 1.0, 0.5), [255, 0, 0]);
+        assert_eq!(hsl_to_rgb(0.0, 0.0, 0.5), [128, 128, 128]);
+        let [h, s, l] = rgb_to_hsl(255.0, 0.0, 0.0);
+        assert!((h - 0.0).abs() < 1e-9);
+        assert!((s - 1.0).abs() < 1e-9);
+        assert!((l - 0.5).abs() < 1e-9);
+        assert_eq!(hsb_to_rgb(120.0, 1.0, 1.0), [0, 255, 0]);
+        assert_eq!(hex_to_rgb("#abc"), Ok([0xaa, 0xbb, 0xcc]));
+        assert_eq!(hex_to_rgb("102030"), Ok([0x10, 0x20, 0x30]));
+        assert!(hex_to_rgb("#12").is_err());
+
+        let pos = calculate_initial_position([255.0, 0.0, 0.0]);
+        assert!((pos.x - 183.82).abs() < 0.01);
+        assert!((pos.y - 182.0).abs() < 0.01);
+
+        assert_eq!(primary_color_index(&[]), None);
+        assert_eq!(primary_color_index(&[false, true, false]), Some(1));
+        assert_eq!(primary_color_index(&[false, false, false]), Some(1));
+
+        assert_eq!(interpolate_wave_path(0.0), LINE_PATH);
+        assert_eq!(interpolate_wave_path(0.0005), LINE_PATH);
+        assert_eq!(interpolate_wave_path(0.9995), SINE_PATH);
+        assert_eq!(interpolate_wave_path(1.0), SINE_PATH);
+        let mid = interpolate_wave_path(0.5);
+        assert!(mid.starts_with("M 51.373 "));
+        assert!(mid.contains(" C 60.14 "));
+    }
+}
