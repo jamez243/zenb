@@ -209,17 +209,43 @@ const stubs = new Map([
   [
     "chrome://browser/content/urlbar/UrlbarShared.mjs",
     `export const UrlbarShared = {
-       RESULT_SOURCE: { TABS: "tabs" },
+       RESULT_SOURCE: { TABS: "tabs", WORKSPACES: "workspaces", ZEN_ACTIONS: "zen_actions" },
        RESULT_TYPE: { TAB_SWITCH: "tab_switch", DYNAMIC: "dynamic" },
        HIGHLIGHT: { TYPED: "typed" },
        PROVIDER_TYPE: { PROFILE: "profile" },
        MAX_TEXT_LENGTH: 4096,
        getIconForUrl: url => "page-icon:" + url,
+       stripUnsafeProtocolOnPaste: s => s,
      };`,
   ],
   [
+    "chrome://browser/content/zen-components/ZenMenubar.mjs",
+    `export class nsZenMenuBar {}`,
+  ],
+  [
+    "resource:///modules/zen/ZenToasts.mjs",
+    `export class nsZenToastManager { show() {} hide() {} }`,
+  ],
+  [
+    "resource:///modules/ZenProviderManager.sys.mjs",
+    `export class nsZenProviderManager {
+       constructor({ stateFile, providers = [] } = {}) {
+         this.stateFile = stateFile;
+         this.providers = providers;
+         this.registry = new Map();
+         this.stateRestored = Promise.withResolvers();
+         this.storedState = null;
+       }
+       loadProviders() {}
+       async loadState() { return this.storedState; }
+       saveState() { this._saveCount = (this._saveCount ?? 0) + 1; }
+       startObservingWake() {}
+       uninit() {}
+     }`,
+  ],
+  [
     "resource:///modules/ZenUBGlobalActions.sys.mjs",
-    `export const globalActions = []; export const labelFor = () => ""; export const formatValueSync = id => id;`,
+    `export const globalActions = []; export const labelFor = id => id; export const formatValueSync = id => id;`,
   ],
   [
     "resource:///modules/zen/ui/ZenUIComponent.sys.mjs",
@@ -295,6 +321,28 @@ registerHooks({
       return next(
         new URL(
           "../src/zen/integrations/providers/GoogleIntegration.sys.mjs",
+          import.meta.url
+        ).href,
+        context
+      );
+    }
+    if (name === "resource:///modules/zen/urlbar/ZenUrlbarController.mjs") {
+      return next(
+        new URL("../src/zen/urlbar/ZenUrlbarController.mjs", import.meta.url)
+          .href,
+        context
+      );
+    }
+    if (name === "resource:///modules/zen/ZenSpaceAddSwipe.mjs") {
+      return next(
+        new URL("../src/zen/spaces/ZenSpaceAddSwipe.mjs", import.meta.url).href,
+        context
+      );
+    }
+    if (name === "resource:///modules/ZenUBActionsProvider.sys.mjs") {
+      return next(
+        new URL(
+          "../src/zen/urlbar/ZenUBActionsProvider.sys.mjs",
           import.meta.url
         ).href,
         context
@@ -3406,4 +3454,1656 @@ test("sidebar urlbar / startQuery end-to-end tab and folder matching with Unicod
   } finally {
     ZenSessionStore.getSidebarData = prevGetSidebar;
   }
+});
+
+function createMiniDom() {
+  const byId = new Map();
+  const makeEl = (tag = "div") => {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const styleProps = new Map();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      hidden: false,
+      disabled: false,
+      checked: false,
+      pressed: false,
+      value: "",
+      _text: "",
+      _listeners: listeners,
+      _innerHTML: "",
+      get innerHTML() {
+        return el._innerHTML;
+      },
+      set innerHTML(v) {
+        el._innerHTML = String(v);
+        if (el._innerHTML === "") {
+          children.length = 0;
+        }
+      },
+      scrollTop: 0,
+      role: "",
+      parentNode: null,
+      parentElement: null,
+      _rect: {
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: 100,
+        bottom: 40,
+        width: 100,
+        height: 40,
+      },
+      dataset: new Proxy(
+        {},
+        {
+          get: (_t, k) => {
+            const attr =
+              "data-" + String(k).replace(/[A-Z]/g, m => "-" + m.toLowerCase());
+            return attrs.get(attr);
+          },
+          set: (_t, k, v) => {
+            const attr =
+              "data-" + String(k).replace(/[A-Z]/g, m => "-" + m.toLowerCase());
+            attrs.set(attr, String(v));
+            return true;
+          },
+        }
+      ),
+      style: {
+        translate: "",
+        scale: "",
+        opacity: "",
+        strokeDasharray: "",
+        setProperty: (k, v) => styleProps.set(k, String(v)),
+        getPropertyValue: k => styleProps.get(k) ?? "",
+        removeProperty: k => styleProps.delete(k),
+      },
+      classList: {
+        add: (...names) => names.forEach(n => classes.add(n)),
+        remove: (...names) => names.forEach(n => classes.delete(n)),
+        toggle: (n, force) => {
+          const on = force === undefined ? !classes.has(n) : !!force;
+          if (on) {
+            classes.add(n);
+          } else {
+            classes.delete(n);
+          }
+          return on;
+        },
+        contains: n => classes.has(n),
+      },
+      get className() {
+        return [...classes].join(" ");
+      },
+      set className(v) {
+        classes.clear();
+        String(v)
+          .split(/\s+/)
+          .filter(Boolean)
+          .forEach(n => classes.add(n));
+      },
+      get id() {
+        return attrs.get("id") ?? "";
+      },
+      set id(v) {
+        attrs.set("id", String(v));
+        byId.set(String(v), el);
+      },
+      get textContent() {
+        return el._text + children.map(c => c.textContent).join("");
+      },
+      set textContent(v) {
+        el._text = String(v);
+        children.length = 0;
+      },
+      get children() {
+        return children;
+      },
+      get childElementCount() {
+        return children.length;
+      },
+      get firstElementChild() {
+        return children[0] ?? null;
+      },
+      getAttribute: k => attrs.get(k) ?? null,
+      hasAttribute: k => attrs.has(k),
+      setAttribute: (k, v) => {
+        attrs.set(k, String(v));
+        if (k === "id") {
+          byId.set(String(v), el);
+        }
+        if (k === "class") {
+          el.className = v;
+        }
+      },
+      removeAttribute: k => attrs.delete(k),
+      toggleAttribute: (k, force) => {
+        const on = force === undefined ? !attrs.has(k) : !!force;
+        if (on) {
+          attrs.set(k, "");
+        } else {
+          attrs.delete(k);
+        }
+        return on;
+      },
+      append: (...nodes) => {
+        for (const node of nodes) {
+          if (node._isFragment) {
+            el.append(...node.children);
+          } else {
+            node.parentNode = el;
+            node.parentElement = el;
+            children.push(node);
+          }
+        }
+      },
+      appendChild: node => {
+        el.append(node);
+        return node;
+      },
+      replaceChildren: (...nodes) => {
+        children.length = 0;
+        el.append(...nodes);
+      },
+      remove: () => {
+        if (!el.parentNode) {
+          return;
+        }
+        const i = el.parentNode.children.indexOf(el);
+        if (i >= 0) {
+          el.parentNode.children.splice(i, 1);
+        }
+        el.parentNode = null;
+        el.parentElement = null;
+      },
+      focus() {},
+      select() {},
+      scrollIntoView() {},
+      openPopup() {},
+      hidePopup() {},
+      getBoundingClientRect: () => el._rect,
+      addEventListener: (type, fn) => {
+        if (!listeners.has(type)) {
+          listeners.set(type, []);
+        }
+        listeners.get(type).push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        const list = listeners.get(type);
+        if (!list) {
+          return;
+        }
+        const i = list.indexOf(fn);
+        if (i >= 0) {
+          list.splice(i, 1);
+        }
+      },
+      dispatchEvent: event => {
+        const ev = {
+          target: el,
+          currentTarget: el,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            this.propagationStopped = true;
+          },
+          ...event,
+        };
+        let node = el;
+        while (node) {
+          ev.currentTarget = node;
+          for (const fn of node._listeners?.get(ev.type) ?? []) {
+            if (typeof fn === "function") {
+              fn(ev);
+            } else {
+              fn.handleEvent?.(ev);
+            }
+          }
+          if (ev.propagationStopped || !ev.bubbles) {
+            break;
+          }
+          node = node.parentNode;
+        }
+        return ev;
+      },
+      matches: sel => {
+        const s = sel.trim();
+        if (s.startsWith(".")) {
+          const dotParts = s.split("[");
+          const cls = dotParts[0].slice(1);
+          if (!classes.has(cls)) {
+            return false;
+          }
+          for (let i = 1; i < dotParts.length; i++) {
+            const inner = dotParts[i].replace(/\]$/, "");
+            const [k, v] = inner.split("=");
+            if (v === undefined) {
+              if (!attrs.has(k)) {
+                return false;
+              }
+            } else if (attrs.get(k) !== v.replace(/^"|"$/g, "")) {
+              return false;
+            }
+          }
+          return true;
+        }
+        if (s.startsWith("#")) {
+          return el.id === s.slice(1);
+        }
+        if (s.startsWith("[")) {
+          const inner = s.slice(1, -1);
+          const [k, v] = inner.split("=");
+          return v === undefined
+            ? attrs.has(k)
+            : attrs.get(k) === v.replace(/^"|"$/g, "");
+        }
+        return el.localName === s.toLowerCase();
+      },
+      closest: sel => {
+        let cur = el;
+        while (cur) {
+          if (sel.split(",").some(part => cur.matches(part))) {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll: sel => {
+        const out = [];
+        const walk = node => {
+          for (const child of node.children) {
+            if (sel.split(",").some(part => child.matches(part))) {
+              out.push(child);
+            }
+            walk(child);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      querySelector: sel => el.querySelectorAll(sel)[0] ?? null,
+    };
+    return el;
+  };
+  const root = makeEl("html");
+  const document = {
+    documentElement: root,
+    l10n: {
+      setAttributes: (el, id, args) => {
+        el.setAttribute("data-l10n-id", id);
+        el._l10nArgs = args;
+      },
+      formatValue: async id => id,
+      formatValues: async items =>
+        items.map(item => (typeof item === "string" ? item : item.id)),
+    },
+    getElementById: id => byId.get(id) ?? null,
+    createElement: tag => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag),
+    createXULElement: tag => makeEl(tag),
+    createDocumentFragment: () => {
+      const frag = {
+        _isFragment: true,
+        children: [],
+        append(...nodes) {
+          this.children.push(...nodes);
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = node => {
+            for (const child of node.children ?? []) {
+              if (sel.split(",").some(part => child.matches?.(part))) {
+                out.push(child);
+              }
+              walk(child);
+            }
+          };
+          walk(frag);
+          return out;
+        },
+        querySelector(sel) {
+          return frag.querySelectorAll(sel)[0] ?? null;
+        },
+      };
+      return frag;
+    },
+    querySelectorAll: sel => root.querySelectorAll(sel),
+    querySelector: sel => root.querySelector(sel),
+    addEventListener: root.addEventListener,
+    removeEventListener: root.removeEventListener,
+    dispatchEvent: root.dispatchEvent,
+  };
+  const register = (id, tag = "div") => {
+    const el = makeEl(tag);
+    el.id = id;
+    root.append(el);
+    return el;
+  };
+  return { document, root, makeEl, register, byId };
+}
+
+test("motion / ZenUIManager, ZenGlanceManager, ZenDownloadAnimation, ZenSpacesSwipe, and ZenSpaceAddSwipe", async () => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Services: globalThis.Services,
+    HTMLElement: globalThis.HTMLElement,
+    customElements: globalThis.customElements,
+    SimpleGestureEvent: globalThis.SimpleGestureEvent,
+    gZenVerticalTabsManager: globalThis.gZenVerticalTabsManager,
+    gZenWorkspaces: globalThis.gZenWorkspaces,
+    gZenUIManager: globalThis.gZenUIManager,
+    gZenFolders: globalThis.gZenFolders,
+    gBrowser: globalThis.gBrowser,
+    gNavToolbox: globalThis.gNavToolbox,
+    ShadowRoot: globalThis.ShadowRoot,
+  };
+  const dom = createMiniDom();
+  const registry = new Map();
+  let capturedDownloadAnim = null;
+  let hapticCount = 0;
+  let lastStripTranslate = null;
+  let lastDirection = null;
+  const openCreationCalls = [];
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    closed: false,
+    document: dom.document,
+    windowUtils: {
+      getBoundsWithoutFlushing: () => ({ width: 240, height: 800 }),
+    },
+    MozXULElement: {
+      parseXULToFragment: () => {
+        const frag = dom.document.createDocumentFragment();
+        const box = dom.makeEl("box");
+        box.className = "zen-download-arc-animation";
+        frag.append(box);
+        return frag;
+      },
+    },
+  };
+  globalThis.window = win;
+  globalThis.document = dom.document;
+  globalThis.HTMLElement = class {
+    attachShadow() {
+      this.shadowRoot = dom.makeEl("shadow");
+    }
+  };
+  globalThis.customElements = {
+    define: (name, cls) => registry.set(name, cls),
+  };
+  globalThis.ShadowRoot = { isInstance: () => false };
+  globalThis.SimpleGestureEvent = { DIRECTION_LEFT: 1, DIRECTION_RIGHT: 2 };
+  globalThis.gBrowser = {
+    tabpanels: {},
+  };
+  globalThis.gNavToolbox = dom.register("navigator-toolbox");
+  globalThis.gZenFolders = { cancelPopupTimer() {} };
+  globalThis.gZenVerticalTabsManager = {
+    _hasSetSingleToolbar: true,
+    _prefsRightSide: true,
+  };
+  globalThis.gZenWorkspaces = {
+    privateWindowOrDisabled: false,
+    workspaceEnabled: true,
+    naturalScroll: false,
+    shouldSwipeEdgeActions: true,
+    creatingWorkspaceId: null,
+    getWorkspaces: () => [{ uuid: "ws1", containerTabId: 0 }],
+    getActiveWorkspaceFromCache: () => ({ uuid: "ws1", containerTabId: 0 }),
+    workspaceElement: () => dom.makeEl("zen-workspace"),
+    finishSwitchAnimations() {},
+    updateTabsContainers() {},
+    _organizeWorkspaceStripLocations: (_ws, _anim, translate) => {
+      lastStripTranslate = translate;
+    },
+    changeWorkspaceShortcut: async dir => {
+      lastDirection = dir;
+    },
+    openWorkspaceCreation: () => openCreationCalls.push(true),
+  };
+  globalThis.Services = {
+    ...prev.Services,
+    prefs: {
+      ...prev.Services.prefs,
+      getBoolPref: (k, fb = false) => sharedPrefs.get(k) ?? fb,
+      getIntPref: (k, fb = 0) => sharedPrefs.get(k) ?? fb,
+      getStringPref: (k, fb = "") => sharedPrefs.get(k) ?? fb,
+    },
+    zen: { playHapticFeedback: () => hapticCount++ },
+  };
+  sharedPrefs.set("zen.testing.enabled", true);
+  sharedPrefs.set("zen.glance.animation-duration", 350);
+  sharedPrefs.set("zen.downloads.icon-popup-position", 0);
+  sharedPrefs.set("zen.downloads.download-animation-duration", 400);
+  sharedPrefs.set("zen.tabs.vertical.right-side", true);
+  sharedPrefs.set("zen.workspaces.swipe-actions.delta-multiplier", 1);
+  sharedPrefs.set("zen.library.enabled", true);
+  modules.set("moz-src:///zen/library/ZenLibrary.mjs", {
+    ZenLibrary: {
+      isLibraryOpen: false,
+      libraryOnRight: true,
+      readySwipeOpenLibrary: () => true,
+      swipeReset() {},
+      startSwipe() {},
+      swipeProgress() {},
+      stopSwipe: dir => {
+        lastDirection = dir;
+      },
+      swipeAnimationEnd() {},
+    },
+  });
+  dom.register("zen-browser-background");
+  dom.register("zen-toolbar-background");
+  dom.register("tabbrowser-tabs");
+
+  try {
+    await import("../src/zen/common/modules/ZenUIManager.mjs");
+    const ui = win.gZenUIManager;
+    globalThis.gZenUIManager = ui;
+    dom.register("zen-tabs-wrapper");
+    win.Motion = {
+      animate: async (_el, seq) => {
+        capturedDownloadAnim = seq;
+      },
+    };
+    const under = ui.springProgress(350, 0.2);
+    assert.ok(under.progress.some(v => v > 1));
+    assert.equal(under.progress.at(-1), 1);
+    const crit = ui.springProgress(350, 0);
+    assert.ok(crit.progress.every(v => v <= 1 + 1e-12));
+    assert.equal(crit.progress.at(-1), 1);
+    const zero = ui.springProgress(0, 0.2);
+    assert.deepEqual(zero.progress, [0, 1]);
+    const visual = ui.springVisualDuration(350, 0.2);
+    assert.ok(Math.abs(ui.springProgress(visual, 0.2).duration - 350) < 1e-6);
+
+    const topBtn = dom.makeEl("box");
+    topBtn.id = "zen-sidebar-top-buttons";
+    const anchorInTop = dom.makeEl("button");
+    topBtn.append(anchorInTop);
+    globalThis.gZenVerticalTabsManager._hasSetSingleToolbar = false;
+    assert.equal(
+      ui.panelUIPosition({ id: "other" }, anchorInTop),
+      "topleft topleft"
+    );
+    assert.equal(
+      ui.panelUIPosition({ id: "zen-unified-site-data-panel" }, null),
+      "bottomright topright"
+    );
+    globalThis.gZenVerticalTabsManager._hasSetSingleToolbar = true;
+    globalThis.gZenVerticalTabsManager._prefsRightSide = true;
+    assert.equal(
+      ui.panelUIPosition({ id: "other" }, null),
+      "bottomright topright"
+    );
+    assert.equal(
+      ui.panelUIPosition({ id: "unified-extensions-panel" }, null),
+      "bottomright topright"
+    );
+    assert.equal(ui.createValidXULText("<a>&b>"), "&lt;a&gt;&amp;b&gt;");
+
+    // ZenGlanceManager arc sequence via real module method.
+    await import("../src/zen/glance/ZenGlanceManager.mjs");
+    const glance = win.gZenGlanceManager;
+    assert.equal(typeof glance.openGlance, "function");
+    const openingArc = zenRust("motionGlanceArcSequence", {
+      clientX: 100,
+      clientY: 120,
+      width: 200,
+      height: 50,
+      refWidth: 1200,
+      refHeight: 800,
+      viewportHeight: 800,
+      direction: "opening",
+      openingDurationMs: 350,
+      bounce: 0.2,
+    });
+    assert.equal(openingArc.x.length, 91);
+    assert.ok(Math.abs(openingArc.x[0] - 100) < 1e-6);
+    assert.ok(Math.abs(openingArc.x[90] - 120) < 1e-6);
+    const closingArc = zenRust("motionGlanceArcSequence", {
+      clientX: 100.8,
+      clientY: 120.8,
+      width: 200,
+      height: 50,
+      refWidth: 1200,
+      refHeight: 800,
+      viewportHeight: 800,
+      direction: "closing",
+      openingDurationMs: 350,
+      bounce: 0.2,
+    });
+    assert.equal(closingArc.x.length, 91);
+    assert.ok(Math.abs(closingArc.x[90] - 100) < 1e-6);
+
+    // ZenDownloadAnimation element end-to-end.
+    await import("../src/zen/downloads/ZenDownloadAnimation.mjs");
+    const DlElem = registry.get("zen-download-animation");
+    const dlBtn = dom.register("zen-library-button");
+    dlBtn._rect = {
+      top: 680,
+      left: 20,
+      right: 60,
+      bottom: 720,
+      width: 40,
+      height: 40,
+    };
+    const dlEl = new DlElem();
+    await dlEl.initializeAnimation({ clientX: 600, clientY: 150 });
+    assert.equal(capturedDownloadAnim.offset.length, 61);
+    assert.ok(
+      capturedDownloadAnim.transform.every(
+        t => !t.includes("NaN") && !t.includes("-0px")
+      )
+    );
+    // Overflow button at (0,0) must be treated as hidden.
+    dlBtn._rect = { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    assert.equal(
+      zenRust("motionIsRectVisible", {
+        top: 0,
+        left: 0,
+        bottom: 0,
+        right: 0,
+        viewportWidth: 1280,
+        viewportHeight: 800,
+      }),
+      false
+    );
+    assert.equal(
+      zenRust("motionDownloadTabsOnRight", {
+        popupPosition: 1,
+        verticalRightSide: true,
+      }),
+      false
+    );
+    assert.equal(
+      zenRust("motionDownloadTabsOnRight", {
+        popupPosition: 2,
+        verticalRightSide: false,
+      }),
+      true
+    );
+
+    // ZenSpacesSwipe + ZenSpaceAddSwipe end-to-end.
+    const { ZenSpacesSwipe } =
+      await import("../src/zen/spaces/ZenSpacesSwipe.mjs");
+    const swipe = new ZenSpacesSwipe();
+    const ev = (type, extra = {}) => ({
+      type,
+      target: dom.makeEl("div"),
+      currentTarget: globalThis.gNavToolbox,
+      DIRECTION_LEFT: 1,
+      DIRECTION_RIGHT: 2,
+      allowedDirections: 0,
+      preventDefault() {},
+      stopPropagation() {},
+      ...extra,
+    });
+    const may = ev("MozSwipeGestureMayStart", { direction: 2 });
+    swipe.handleEvent(may);
+    assert.equal(may.allowedDirections, 3);
+    swipe.handleEvent(ev("MozSwipeGestureStart"));
+    swipe.handleEvent(ev("MozSwipeGestureUpdate", { delta: 0.4 }));
+    assert.equal(typeof lastStripTranslate, "number");
+    swipe.handleEvent(ev("MozSwipeGesture", { direction: 2 }));
+    assert.equal(lastDirection, 1);
+    swipe.handleEvent(ev("MozSwipeGestureEnd"));
+
+    // Verify naturalScroll flips direction.
+    globalThis.gZenWorkspaces.naturalScroll = true;
+    swipe.handleEvent(ev("MozSwipeGestureStart"));
+    swipe.handleEvent(ev("MozSwipeGesture", { direction: 2 }));
+    assert.equal(lastDirection, -1);
+    swipe.handleEvent(ev("MozSwipeGestureEnd"));
+
+    // Direct ZenSpaceAddSwipe rubber-band + haptic ready/unready toggle.
+    const { ZenSpaceAddSwipe } =
+      await import("../src/zen/spaces/ZenSpaceAddSwipe.mjs");
+    const addSwipe = new ZenSpaceAddSwipe();
+    addSwipe.startSwipe();
+    addSwipe.swipeProgress(-0.2);
+    assert.ok(lastStripTranslate < 0);
+    const hapticsBefore = hapticCount;
+    addSwipe.swipeProgress(0.85);
+    assert.equal(hapticCount, hapticsBefore + 1);
+    addSwipe.swipeReset();
+    assert.equal(hapticCount, hapticsBefore + 2);
+    addSwipe.endSwipe();
+    assert.equal(openCreationCalls.length, 1);
+  } finally {
+    sharedPrefs.delete("zen.testing.enabled");
+    sharedPrefs.delete("zen.glance.animation-duration");
+    sharedPrefs.delete("zen.downloads.icon-popup-position");
+    sharedPrefs.delete("zen.downloads.download-animation-duration");
+    sharedPrefs.delete("zen.tabs.vertical.right-side");
+    sharedPrefs.delete("zen.workspaces.swipe-actions.delta-multiplier");
+    sharedPrefs.delete("zen.library.enabled");
+    Object.assign(globalThis, prev);
+  }
+});
+
+test("fetch / WHATWG encoding label parity, Content-Type parsing, and charset sniffing", async () => {
+  const { normalizeEncodingLabel, sniffCharset } =
+    await import("../src/zen/common/sys/ZenContainerFetch.sys.mjs");
+  const labels = [
+    "utf-8",
+    "UTF8",
+    " utf-8\t",
+    "ibm866",
+    "iso-8859-2",
+    "iso-8859-3",
+    "iso-8859-4",
+    "iso-8859-5",
+    "iso-8859-6",
+    "iso-8859-7",
+    "iso-8859-8",
+    "iso-8859-8-i",
+    "iso-8859-10",
+    "iso-8859-13",
+    "iso-8859-14",
+    "iso-8859-15",
+    "koi8-r",
+    "koi8-u",
+    "macintosh",
+    "windows-874",
+    "windows-1250",
+    "windows-1251",
+    "windows-1252",
+    "latin1",
+    "iso-8859-1",
+    "ascii",
+    "us-ascii",
+    "windows-1253",
+    "windows-1254",
+    "windows-1255",
+    "windows-1256",
+    "windows-1257",
+    "windows-1258",
+    "x-mac-cyrillic",
+    "gb2312",
+    "gbk",
+    "gb18030",
+    "big5",
+    "euc-jp",
+    "iso-2022-jp",
+    "shift_jis",
+    "sjis",
+    "euc-kr",
+    "utf-16",
+    "utf-16le",
+    "utf-16be",
+    "iso-2022-kr",
+    "hz-gb-2312",
+    "replacement",
+    "bogus",
+    "",
+  ];
+  for (const label of labels) {
+    let expected = null;
+    if (label.trim()) {
+      try {
+        expected = new TextDecoder(label.trim()).encoding;
+      } catch {
+        expected = null;
+      }
+    }
+    assert.equal(
+      normalizeEncodingLabel(label),
+      expected,
+      `label=${JSON.stringify(label)}`
+    );
+  }
+  // Node ICU throws on iso-8859-16 and x-user-defined, while WHATWG/Gecko TextDecoder supports both.
+  assert.equal(normalizeEncodingLabel("iso-8859-16"), "iso-8859-16");
+  assert.equal(normalizeEncodingLabel("x-user-defined"), "x-user-defined");
+
+  const enc = new TextEncoder();
+  assert.equal(
+    sniffCharset(
+      new Uint8Array([
+        0xef,
+        0xbb,
+        0xbf,
+        ...enc.encode('<meta charset="latin1">'),
+      ]),
+      "shift_jis"
+    ),
+    "utf-8"
+  );
+  assert.equal(
+    sniffCharset(new Uint8Array([0xfe, 0xff, 0, 0]), "latin1"),
+    "utf-16be"
+  );
+  assert.equal(
+    sniffCharset(new Uint8Array([0xff, 0xfe, 0, 0]), "latin1"),
+    "utf-16le"
+  );
+  assert.equal(
+    sniffCharset(
+      enc.encode("<!-- café --><META CHARSET = shift_jis>"),
+      "utf-8"
+    ),
+    "shift_jis"
+  );
+  assert.equal(
+    sniffCharset(
+      enc.encode(
+        '<meta http-equiv="content-type" content="text/html; charset=ISO-8859-1">'
+      ),
+      "utf-8"
+    ),
+    "windows-1252"
+  );
+  assert.equal(
+    sniffCharset(enc.encode('<meta charset="nope">'), "euc-jp"),
+    "euc-jp"
+  );
+  assert.equal(
+    sniffCharset(enc.encode('<meta charset="nope">'), "invalid"),
+    "utf-8"
+  );
+  assert.deepEqual(
+    zenRust("fetchParseContentType", {
+      contentType: 'Text/HTML; charset="ISO-8859-1" ; x=1',
+    }),
+    { mimeType: "text/html", charset: "ISO-8859-1" }
+  );
+});
+
+test("settings / shortcuts, links, and filter buttons/toggles/menus/options", async () => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Services: globalThis.Services,
+    AppConstants: globalThis.AppConstants,
+    Ci: globalThis.Ci,
+  };
+  const dom = createMiniDom();
+  const win = {
+    closed: false,
+    devicePixelRatio: 2,
+    document: dom.document,
+    matchMedia: () => ({ matches: false }),
+    addEventListener: dom.document.addEventListener,
+    close() {
+      this.closed = true;
+    },
+    setTimeout: fn => setTimeout(fn, 0),
+    clearTimeout: id => clearTimeout(id),
+  };
+  const kbsCalls = [];
+  const customKeysCalls = [];
+  const routingCalls = [];
+  const firefoxSearchCalls = [];
+  let defaultExternalRoute = "most-recent-space";
+  let topWin = {
+    focus() {},
+    BrowserAddonUI: {
+      openAddonsMgr: url => kbsCalls.push(["addons", url]),
+    },
+  };
+  const shortcutData = [
+    {
+      label: "General",
+      keys: [
+        {
+          id: "zen-compact",
+          title: "Toggle Compact Mode",
+          shortcut: "Ctrl+Alt+C",
+          isCustomized: false,
+          internal: false,
+        },
+        {
+          id: "zen-new-little-window",
+          title: "New Little Window",
+          shortcut: "Ctrl+Alt+L",
+          isCustomized: true,
+          internal: false,
+        },
+        {
+          id: "internal-key",
+          title: "Internal Key",
+          shortcut: "Ctrl+Q",
+          isCustomized: false,
+          internal: true,
+        },
+      ],
+    },
+  ];
+  const kbsStub = {
+    conflictsEnabled: true,
+    getShortcuts: async () => shortcutData,
+    getShortcut: (_w, id) =>
+      shortcutData[0].keys.find(k => k.id === id) ?? null,
+    getDefaultShortcutDisplay: (_w, id) =>
+      id === "zen-compact" ? "Ctrl+Alt+C" : "",
+    getShortcutDisplayFromCommand: () => "Ctrl+Alt+L",
+    isConflictLocked: () => false,
+    getConflict: id => (id === "zen-new-little-window" ? "ask" : "zen"),
+    setConflict: (id, val) => kbsCalls.push(["setConflict", id, val]),
+    describeKeyEvent: (_w, ev) => {
+      if (ev.key === "Shift") {
+        return { isModifier: true, modifierString: "Shift+" };
+      }
+      if (ev.key === "y") {
+        return { isModifier: false, isValid: false };
+      }
+      return { isModifier: false, isValid: true, shortcut: "Ctrl+Shift+K" };
+    },
+  };
+  globalThis.window = win;
+  globalThis.document = dom.document;
+  globalThis.AppConstants = { ...prev.AppConstants, platform: "linux" };
+  globalThis.Ci = { ...prev.Ci, nsIPermissionManager: { DENY_ACTION: 2 } };
+  globalThis.Services = {
+    ...prev.Services,
+    appinfo: { OS: "Linux" },
+    prompt: { alert: (_w, t, b) => kbsCalls.push(["alert", t, b]) },
+    prefs: {
+      ...prev.Services.prefs,
+      getBoolPref: (k, fb = false) => sharedPrefs.get(k) ?? fb,
+      setBoolPref: (k, v) => sharedPrefs.set(k, v),
+      getIntPref: (k, fb = 0) => sharedPrefs.get(k) ?? fb,
+      getStringPref: (k, fb = "") => sharedPrefs.get(k) ?? fb,
+      setStringPref: (k, v) => sharedPrefs.set(k, v),
+      prefIsLocked: () => false,
+    },
+  };
+  modules.set("resource:///modules/BrowserWindowTracker.sys.mjs", {
+    BrowserWindowTracker: { getTopWindow: () => topWin },
+  });
+  modules.set("moz-src:///browser/components/customkeys/CustomKeys.sys.mjs", {
+    CustomKeys: {
+      changeKey: (id, data) =>
+        customKeysCalls.push(["change", id, data.shortcut]),
+      clearKey: id => customKeysCalls.push(["clear", id]),
+      resetKey: id => customKeysCalls.push(["reset", id]),
+      resetAll: () => customKeysCalls.push(["resetAll"]),
+    },
+  });
+  modules.set("resource:///modules/zen/kbs/ZenKeyboardShortcuts.sys.mjs", {
+    ZenKeyboardShortcuts: kbsStub,
+  });
+  modules.set(
+    "resource:///modules/zen/spacerouting/ZenSpaceRoutingManager.sys.mjs",
+    {
+      gZenSpaceRoutingManager: {
+        getDefaultExternalRoute: () => defaultExternalRoute,
+        setDefaultExternalRoute: r => {
+          defaultExternalRoute = r;
+          routingCalls.push(["set", r]);
+        },
+        saveRoutes: () => routingCalls.push(["save"]),
+        openSpaceRoutingSettings: () => routingCalls.push(["open"]),
+      },
+    }
+  );
+  modules.set("resource:///modules/zen/settings/ZenSettings.sys.mjs", {
+    ZenSettings: { searchFirefoxSettings: q => firefoxSearchCalls.push(q) },
+  });
+
+  // Register shortcut pane DOM nodes.
+  for (const id of [
+    "zen-settings-shortcuts-little",
+    "zen-settings-shortcuts-little-global",
+    "zen-settings-shortcuts-little-global-label",
+    "zen-settings-shortcuts-little-links",
+    "zen-settings-shortcuts-conflict",
+    "zen-settings-shortcuts-conflict-list",
+    "zen-settings-shortcuts-conflict-description",
+    "zen-settings-shortcuts-list",
+    "zen-settings-shortcuts-search",
+    "zen-settings-shortcuts-empty",
+    "zen-settings-shortcuts-title",
+    "zen-settings-shortcuts-reset",
+    "zen-settings-shortcuts-art",
+    "zen-settings-shortcuts-more",
+    "zen-settings-shortcuts-menu",
+    "zen-settings-shortcuts-menu-remove",
+    "zen-settings-little-external-links",
+    "zen-settings-little-shortcut-label",
+    "zen-settings-glance-trigger",
+    "zen-settings-glance-trigger-label",
+    "zen-settings-filter",
+    "zen-settings-filter-more",
+    "zen-settings-filter-empty",
+    "zen-settings-title",
+    "zen-settings-panes",
+  ]) {
+    dom.register(id);
+  }
+  const faceParent = dom.makeEl("div");
+  const face = dom.makeEl("div");
+  face.id = "zen-settings-shortcuts-face";
+  faceParent.append(face);
+  dom.root.append(faceParent);
+
+  // Register panes/categories for ZenSettingsFilter.
+  const catAppearance = dom.makeEl("div");
+  catAppearance.className = "zen-settings-category";
+  catAppearance.dataset.pane = "appearance";
+  catAppearance.textContent = "Appearance";
+  const catShortcuts = dom.makeEl("div");
+  catShortcuts.className = "zen-settings-category";
+  catShortcuts.dataset.pane = "shortcuts";
+  catShortcuts.textContent = "Shortcuts";
+  dom.root.append(catAppearance, catShortcuts);
+
+  const paneAppearance = dom.register("zen-settings-pane-appearance");
+  paneAppearance.className = "zen-settings-pane";
+  paneAppearance.dataset.pane = "appearance";
+  const grpTheme = dom.makeEl("div");
+  grpTheme.className = "zen-settings-group";
+  const headingTheme = dom.makeEl("h2");
+  headingTheme.textContent = "Theme";
+  const rowDark = dom.makeEl("div");
+  rowDark.className = "zen-settings-row";
+  rowDark.textContent = "Dark mode color";
+  const rowFont = dom.makeEl("div");
+  rowFont.className = "zen-settings-row";
+  rowFont.textContent = "Font family";
+  grpTheme.append(headingTheme, rowDark, rowFont);
+  const nonGroup = dom.makeEl("p");
+  nonGroup.textContent = "Intro";
+  paneAppearance.append(grpTheme, nonGroup);
+  const paneShortcuts = dom.register("zen-settings-pane-shortcuts");
+  paneShortcuts.className = "zen-settings-pane";
+  paneShortcuts.dataset.pane = "shortcuts";
+
+  const prefWatchers = new Map();
+  const settingsHost = {
+    currentPane: "shortcuts",
+    sections: {},
+    confirm: () => true,
+    showPane: () => filter.clear(),
+    watchPrefs: (prefs, cb) => {
+      for (const p of prefs) {
+        prefWatchers.set(p, cb);
+      }
+      cb();
+    },
+  };
+
+  let filter;
+  try {
+    const { ZenSettingsShortcuts } =
+      await import("../src/zen/settings/sections/ZenSettingsShortcuts.mjs");
+    const { ZenSettingsLinks } =
+      await import("../src/zen/settings/sections/ZenSettingsLinks.mjs");
+    const { ZenSettingsFilter } =
+      await import("../src/zen/settings/sections/ZenSettingsFilter.mjs");
+
+    // Exact assertions from src/zen/tests/settings/browser_settings_shortcuts.js.
+    const { shortcutKeys } = ZenSettingsShortcuts;
+    assert.deepEqual(shortcutKeys("⇧⌘N"), ["⇧", "⌘", "N"]);
+    assert.deepEqual(shortcutKeys("⌥⌘F12"), ["⌥", "⌘", "F12"]);
+    assert.deepEqual(shortcutKeys("Ctrl+Shift+N"), ["Ctrl", "Shift", "N"]);
+    assert.deepEqual(shortcutKeys("Ctrl++"), ["Ctrl", "+"]);
+    assert.deepEqual(shortcutKeys("⌘"), ["⌘"]);
+    assert.deepEqual(shortcutKeys(""), []);
+
+    const shortcuts = new ZenSettingsShortcuts(settingsHost);
+    shortcuts.onPaneShown("shortcuts");
+    await new Promise(resolve => setImmediate(resolve));
+
+    const listEl = dom.document.getElementById("zen-settings-shortcuts-list");
+    const rows = listEl.querySelectorAll(".zen-settings-shortcut");
+    assert.equal(rows.length, 3);
+
+    // Pointer lean stays bounded (< 6px).
+    dom.document.dispatchEvent({
+      type: "mousemove",
+      clientX: 5000,
+      clientY: -5000,
+    });
+    const [lx, ly] = face.style.translate.split(" ").map(parseFloat);
+    assert.ok(lx > 0 && ly < 0 && Math.hypot(lx, ly) < 6);
+
+    // Select "New Little Window", verify conflict dropdown ("ask" -> "both") and little-window box.
+    const littleRow = rows.find(r => r.dataset.id === "zen-new-little-window");
+    littleRow.dispatchEvent({ type: "click", bubbles: true });
+    assert.equal(
+      dom.document.getElementById("zen-settings-shortcuts-little").hidden,
+      false
+    );
+    assert.equal(
+      dom.document.getElementById("zen-settings-shortcuts-conflict-list").value,
+      "ask"
+    );
+    assert.equal(
+      dom.document
+        .getElementById("zen-settings-shortcuts-conflict-description")
+        .getAttribute("data-l10n-id"),
+      "zen-settings-window-shortcuts-conflict-both-description"
+    );
+
+    // Toggle global & external links options inside little window box.
+    const globalChk = dom.document.getElementById(
+      "zen-settings-shortcuts-little-global"
+    );
+    globalChk.checked = true;
+    globalChk.dispatchEvent({ type: "change" });
+    assert.equal(
+      sharedPrefs.get("zen.keyboard.global-shortcuts.enabled"),
+      true
+    );
+    const linksChk = dom.document.getElementById(
+      "zen-settings-shortcuts-little-links"
+    );
+    linksChk.checked = true;
+    linksChk.dispatchEvent({ type: "change" });
+    assert.equal(defaultExternalRoute, "little-window");
+
+    // Change conflict dropdown & check forced DENY behavior.
+    const conflictList = dom.document.getElementById(
+      "zen-settings-shortcuts-conflict-list"
+    );
+    conflictList.value = "website";
+    conflictList.dispatchEvent({ type: "command" });
+    assert.ok(kbsCalls.some(c => c[0] === "setConflict" && c[2] === "website"));
+
+    // Record shortcut: modifier preview, invalid key, Escape cancel, Delete clear, valid key change.
+    const keycap = littleRow.querySelector(".zen-settings-keycap");
+    keycap.dispatchEvent({ type: "click", bubbles: true });
+    win.document.dispatchEvent({
+      type: "keydown",
+      key: "Shift",
+      shiftKey: true,
+    });
+    assert.equal(keycap.textContent, "Shift+");
+    win.document.dispatchEvent({ type: "keydown", key: "Escape" });
+    assert.equal(keycap.hasAttribute("data-recording"), false);
+    keycap.dispatchEvent({ type: "click", bubbles: true });
+    win.document.dispatchEvent({
+      type: "keydown",
+      key: "a",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(
+      customKeysCalls.some(c => c[0] === "change" && c[2] === "Ctrl+Shift+K")
+    );
+
+    // Search shortcuts + empty state.
+    const searchEl = dom.document.getElementById(
+      "zen-settings-shortcuts-search"
+    );
+    searchEl.value = "compact";
+    searchEl.dispatchEvent({ type: "input" });
+    const updatedRows = listEl.querySelectorAll(".zen-settings-shortcut");
+    assert.equal(
+      updatedRows.find(r => r.dataset.id === "zen-compact").hidden,
+      false
+    );
+    assert.equal(
+      updatedRows.find(r => r.dataset.id === "zen-new-little-window").hidden,
+      true
+    );
+    searchEl.value = "does-not-exist";
+    searchEl.dispatchEvent({ type: "input" });
+    assert.equal(
+      dom.document
+        .getElementById("zen-settings-shortcuts-empty")
+        .getAttribute("data-l10n-id"),
+      "zen-settings-window-shortcuts-no-results"
+    );
+
+    // More menu buttons: remove, reset-all, extensions.
+    const menu = dom.document.getElementById("zen-settings-shortcuts-menu");
+    const menuItem = cmd => ({ dataset: { command: cmd } });
+    menu.dispatchEvent({ type: "command", target: menuItem("remove") });
+    menu.dispatchEvent({ type: "command", target: menuItem("reset-all") });
+    menu.dispatchEvent({ type: "command", target: menuItem("extensions") });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(customKeysCalls.some(c => c[0] === "clear"));
+    assert.ok(customKeysCalls.some(c => c[0] === "resetAll"));
+    assert.ok(kbsCalls.some(c => c[0] === "addons"));
+
+    // ZenSettingsLinks buttons & trigger display.
+    assert.equal(ZenSettingsLinks.triggerDisplay("shift"), "Shift");
+    assert.equal(ZenSettingsLinks.triggerDisplay("accel+shift"), "Ctrl+Shift");
+    assert.equal(ZenSettingsLinks.triggerDisplay("none"), null);
+    assert.equal(
+      zenRust("settingsTriggerDisplay", { value: "accel+shift", isMac: true }),
+      "⇧⌘"
+    );
+    const links = new ZenSettingsLinks(settingsHost);
+    links.onPaneShown("links");
+    const extToggle = dom.document.getElementById(
+      "zen-settings-little-external-links"
+    );
+    assert.equal(extToggle.pressed, true);
+    extToggle.pressed = false;
+    extToggle.dispatchEvent({ type: "toggle" });
+    assert.equal(defaultExternalRoute, "most-recent-space");
+    const glanceToggle = dom.document.getElementById(
+      "zen-settings-glance-trigger"
+    );
+    glanceToggle.pressed = true;
+    glanceToggle.dispatchEvent({ type: "toggle" });
+    assert.equal(sharedPrefs.get("zen.glance.activation-modifiers"), "shift");
+    links.actions["open-space-routing"]();
+    assert.ok(routingCalls.some(c => c[0] === "open"));
+
+    // ZenSettingsFilter search, Escape clear, and "Search Firefox settings" button.
+    filter = new ZenSettingsFilter(settingsHost);
+    const filterInput = dom.document.getElementById("zen-settings-filter");
+    filterInput.value = "dark color";
+    filterInput.dispatchEvent({ type: "input" });
+    assert.equal(paneAppearance.hidden, false);
+    assert.equal(rowDark.hasAttribute("data-filter-miss"), false);
+    assert.equal(rowFont.hasAttribute("data-filter-miss"), true);
+    assert.equal(nonGroup.hasAttribute("data-filter-miss"), true);
+    assert.equal(paneShortcuts.hidden, true);
+
+    filterInput.value = "appearance";
+    filterInput.dispatchEvent({ type: "input" });
+    assert.equal(rowFont.hasAttribute("data-filter-miss"), false);
+    assert.equal(nonGroup.hasAttribute("data-filter-miss"), false);
+
+    filterInput.value = "unmatched-xyz";
+    filterInput.dispatchEvent({ type: "input" });
+    assert.equal(
+      dom.document.getElementById("zen-settings-filter-empty").hidden,
+      false
+    );
+
+    dom.document
+      .getElementById("zen-settings-filter-more")
+      .dispatchEvent({ type: "click" });
+    assert.deepEqual(firefoxSearchCalls, ["unmatched-xyz"]);
+    assert.equal(win.closed, true);
+
+    filterInput.dispatchEvent({ type: "keydown", key: "Escape" });
+    assert.equal(filterInput.value, "");
+    assert.equal(dom.root.hasAttribute("data-filtering"), false);
+  } finally {
+    sharedPrefs.delete("zen.keyboard.global-shortcuts.enabled");
+    sharedPrefs.delete("zen.glance.activation-modifiers");
+    Object.assign(globalThis, prev);
+  }
+});
+
+test("urlbar, site data panel, and spaces provider / unmodified test_matchesCloseToken + controls", async t => {
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Services: globalThis.Services,
+    AppConstants: globalThis.AppConstants,
+    Ci: globalThis.Ci,
+    gURLBar: globalThis.gURLBar,
+    gBrowser: globalThis.gBrowser,
+    gZenVerticalTabsManager: globalThis.gZenVerticalTabsManager,
+    gZenUIManager: globalThis.gZenUIManager,
+    BrowserUIUtils: globalThis.BrowserUIUtils,
+  };
+  const dom = createMiniDom();
+  for (const id of [
+    "identity-icon-box",
+    "nav-bar",
+    "page-action-buttons",
+    "zen-unified-site-data-panel",
+    "zen-site-data-manage-addons",
+    "zen-site-data-settings-more",
+    "zen-site-data-header-share",
+    "zen-site-data-header-boost",
+    "zen-site-data-header-bookmark",
+    "zen-site-data-security-info",
+    "zen-site-data-actions",
+    "zen-site-data-new-addon-button",
+    "zen-site-data-reader-mode",
+    "reader-mode-button",
+    "zen-site-data-settings-list",
+    "zen-site-data-boost-list",
+    "zen-site-data-addons",
+    "unified-extensions-context-menu-manage-extension",
+    "context_zenClearSiteData",
+    "context_zenOpenGetAddons",
+    "context_zenOpenSiteSettings",
+    "cmd_zenCopyCurrentURL",
+  ]) {
+    const el = dom.register(id);
+    if (
+      id === "zen-site-data-settings-list" ||
+      id === "zen-site-data-boost-list"
+    ) {
+      const sec = dom.makeEl("section");
+      sec.className = "zen-site-data-section";
+      sec.append(el);
+      dom.root.append(sec);
+    }
+    if (id === "zen-site-data-security-info") {
+      const parent = dom.makeEl("div");
+      parent.append(el);
+      dom.root.append(parent);
+    }
+  }
+  const copyBtn = dom.makeEl("hbox");
+  copyBtn.id = "zen-copy-url-button";
+  const siteBtn = dom.makeEl("box");
+  siteBtn.id = "zen-site-data-icon-button";
+  dom.document.getElementById("identity-icon-box").before = () =>
+    dom.root.append(siteBtn);
+  dom.document.getElementById("page-action-buttons").after = () =>
+    dom.root.append(copyBtn);
+
+  const makeUri = spec => {
+    const u = new URL(spec);
+    const scheme = u.protocol.slice(0, -1);
+    return {
+      scheme,
+      host: u.hostname,
+      spec,
+      schemeIs: s => scheme === s,
+    };
+  };
+  let currentUri = makeUri("https://www.zen-browser.app/docs/");
+  const win = {
+    document: dom.document,
+    MozXULElement: {
+      parseXULToFragment: str => {
+        const frag = dom.document.createDocumentFragment();
+        frag.append(str.includes("zen-copy-url-button") ? copyBtn : siteBtn);
+        return frag;
+      },
+    },
+    gUnifiedExtensions: { initializePanel() {}, _panel: null, _button: null },
+    gIdentityHandler: {
+      _isSecureInternalUI: false,
+      _pageExtensionPolicy: null,
+      _uriHasHost: true,
+      _isSecureConnection: true,
+      _isCertUserOverridden: false,
+      _isCertErrorPage: false,
+      _isAboutHttpsOnlyErrorPage: false,
+      clearSiteData() {},
+      _openPopup() {},
+    },
+    gProtectionsHandler: { hasException: false },
+    BookmarkingUI: { star: dom.makeEl("image") },
+    SitePermissions: {
+      PERM_KEY_DELIMITER: "^",
+      ALLOW: 1,
+      BLOCK: 2,
+      PROMPT: 3,
+      AUTOPLAY_BLOCKED_ALL: 5,
+      SCOPE_REQUEST: 1,
+      SCOPE_PERSISTENT: 2,
+      getPermissionLabel: () => "",
+      getAllPermissionDetailsForBrowser: () => [
+        { id: "3rdPartyFrameStorage^https://tracker.test", state: 1, scope: 1 },
+        { id: "3rdPartyStorage^https://sub.tracker.test", state: 1, scope: 1 },
+        { id: "storage-access", state: 1, scope: 1 },
+        { id: "desktop-notification", state: 3, scope: 2 },
+        { id: "install", state: 2, scope: 2 },
+      ],
+    },
+    gBrowser: {
+      selectedBrowser: {},
+      selectedTab: { _sharingState: { geo: true, webRTC: { camera: 1 } } },
+      get currentURI() {
+        return currentUri;
+      },
+      addProgressListener() {},
+      removeProgressListener() {},
+    },
+    addEventListener() {},
+  };
+  globalThis.window = win;
+  globalThis.document = dom.document;
+  globalThis.gBrowser = {
+    getTabForBrowser: () => ({ pinned: true }),
+  };
+  globalThis.gURLBar = {
+    hasAttribute: () => false,
+  };
+  globalThis.gZenVerticalTabsManager = {
+    _hasSetSingleToolbar: true,
+    isLittleWindow: false,
+  };
+  globalThis.gZenUIManager = { testingEnabled: true };
+  globalThis.BrowserUIUtils = {
+    removeSingleTrailingSlashFromURL: s => s.replace(/\/$/, ""),
+    trimURL: s => s.replace(/^https?:\/\//, ""),
+  };
+  globalThis.AppConstants = { ...prev.AppConstants, platform: "linux" };
+  globalThis.Services = {
+    ...prev.Services,
+    io: { newURI: makeUri },
+    eTLD: {
+      getSite: uri => "https://" + uri.host.split(".").slice(-2).join("."),
+    },
+    scriptSecurityManager: {
+      createContentPrincipal: uri => ({ URI: uri }),
+    },
+    perms: {
+      UNKNOWN_ACTION: 0,
+      ALLOW_ACTION: 1,
+      DENY_ACTION: 2,
+      testPermissionFromPrincipal: () => 0,
+    },
+    prefs: {
+      ...prev.Services.prefs,
+      getBoolPref: (k, fb = false) => sharedPrefs.get(k) ?? fb,
+    },
+  };
+  sharedPrefs.set("zen.tabs.open-pinned-in-new-tab", true);
+  sharedPrefs.set("zen.urlbar.show-domain-only-in-sidebar", true);
+  sharedPrefs.set("zen.browser-toolbar.enabled", true);
+  sharedPrefs.set("zen.developer-mode.unlocked", true);
+
+  try {
+    const { nsZenUrlbarController } =
+      await import("../src/zen/urlbar/ZenUrlbarController.mjs");
+    const ctrl = new nsZenUrlbarController();
+    globalThis.gZenUIManager.matchesCloseToken = (tok, ev) =>
+      ctrl.matchesCloseToken(tok, ev);
+    await runPureTasks(
+      t,
+      ["../src/zen/tests/urlbar/browser_urlbar_close_token.js"],
+      ["test_matchesCloseToken"],
+      { gZenUIManager: globalThis.gZenUIManager }
+    );
+    assert.equal(
+      ctrl.trimURL("https://www.zen-browser.app/docs/"),
+      "zen-browser.app"
+    );
+    assert.equal(
+      ctrl.trimURL("http://example.com/path"),
+      "http://example.com/path"
+    );
+    assert.equal(
+      ctrl.getOpenUILinkWhere(
+        "https://other.test/",
+        { currentURI: currentUri },
+        "current"
+      ),
+      "tab"
+    );
+    assert.equal(
+      ctrl.getOpenUILinkWhere(
+        "https://www.zen-browser.app/other",
+        { currentURI: currentUri },
+        "current"
+      ),
+      "current"
+    );
+
+    // ZenSiteDataPanel popup preparation, header buttons, security identity, and permissions.
+    const { nsZenSiteDataPanel } =
+      await import("../src/zen/urlbar/ZenSiteDataPanel.sys.mjs");
+    const panel = new nsZenSiteDataPanel(win);
+    dom.document.getElementById("zen-unified-site-data-panel").dispatchEvent({
+      type: "popupshowing",
+      target: dom.document.getElementById("zen-unified-site-data-panel"),
+    });
+    assert.equal(
+      dom.document
+        .getElementById("zen-site-data-security-info")
+        .getAttribute("identity"),
+      "secure"
+    );
+    assert.equal(
+      dom.document
+        .getElementById("zen-site-data-header-share")
+        .hasAttribute("disabled"),
+      false
+    );
+    const renderedIds = dom.document
+      .getElementById("zen-site-data-settings-list")
+      .children.map(
+        c =>
+          c.querySelector(".permission-popup-permission-label-container")
+            ._permission.id
+      );
+    assert.deepEqual(renderedIds, [
+      "3rdPartyFrameStorage^https://tracker.test",
+      "install",
+      "geo",
+      "camera",
+      "site-protection",
+      "developer-mode",
+    ]);
+
+    // Switch to HTTP page: security identity flips to not-secure.
+    currentUri = makeUri("http://example.com/");
+    win.gIdentityHandler._isSecureConnection = false;
+    dom.document.getElementById("zen-unified-site-data-panel").dispatchEvent({
+      type: "popupshowing",
+      target: dom.document.getElementById("zen-unified-site-data-panel"),
+    });
+    assert.equal(
+      dom.document
+        .getElementById("zen-site-data-security-info")
+        .getAttribute("identity"),
+      "not-secure"
+    );
+    // Internal UI hides security row.
+    win.gIdentityHandler._isSecureInternalUI = true;
+    dom.document.getElementById("zen-unified-site-data-panel").dispatchEvent({
+      type: "popupshowing",
+      target: dom.document.getElementById("zen-unified-site-data-panel"),
+    });
+    assert.equal(
+      dom.document.getElementById("zen-site-data-security-info").parentNode
+        .hidden,
+      true
+    );
+
+    // ZenUBSpacesProvider startQuery + onEngagement.
+    const { ZenUrlbarProviderSpaces } =
+      await import("../src/zen/urlbar/ZenUBSpacesProvider.sys.mjs");
+    const provider = new ZenUrlbarProviderSpaces();
+    let switchedSpace = null;
+    let pinnedTarget = null;
+    const spWin = {
+      document: dom.document,
+      gBrowser: {
+        selectedBrowser: { focus() {} },
+        selectedTab: { id: "t1" },
+        getTabGroupById: id => (id === "f1" ? { id: "f1" } : null),
+      },
+      gZenWorkspaces: {
+        privateWindowOrDisabled: false,
+        activeWorkspace: "ws-active",
+        getWorkspaces: () => [
+          { uuid: "ws-active", name: "Active", icon: "" },
+          { uuid: "ws-work", name: "Work", icon: "" },
+          { uuid: "ws-w2", name: "Work 2", icon: "" },
+          { uuid: "ws-w3", name: "Work 3", icon: "" },
+          { uuid: "ws-w4", name: "Work 4", icon: "" },
+        ],
+        workspaceElement: () => null,
+        changeWorkspaceWithID: id => {
+          switchedSpace = id;
+        },
+      },
+      gZenFolders: {
+        getPinTargetsForTab: () => [{ id: "f1", iconURL: "" }],
+        getPinTargetLabel: () => "Work Notes",
+        pinTabToFolder: (_tab, folder) => {
+          pinnedTarget = folder.id;
+        },
+      },
+    };
+    const results = [];
+    await provider.startQuery(
+      {
+        searchMode: { source: "workspaces" },
+        trimmedLowerCaseSearchString: "",
+        searchString: "",
+      },
+      (_p, r) => results.push(r),
+      { browserWindow: spWin }
+    );
+    assert.equal(results.length, 4);
+    assert.equal(results[0].payload.workspaceId, "ws-work");
+    assert.equal(results[0].suggestedIndex, 1);
+
+    const unprefixed = [];
+    await provider.startQuery(
+      {
+        searchMode: null,
+        trimmedLowerCaseSearchString: "work",
+        searchString: "work",
+      },
+      (_p, r) => unprefixed.push(r),
+      { browserWindow: spWin }
+    );
+    assert.equal(unprefixed.length, 3);
+    provider.onEngagement(
+      {},
+      { browserWindow: spWin },
+      { result: { payload: { workspaceId: "ws-work" } } }
+    );
+    assert.equal(switchedSpace, "ws-work");
+    provider.onEngagement(
+      {},
+      { browserWindow: spWin },
+      { result: { payload: { folderId: "f1" } } }
+    );
+    assert.equal(pinnedTarget, "f1");
+    assert.ok(panel);
+  } finally {
+    sharedPrefs.delete("zen.tabs.open-pinned-in-new-tab");
+    sharedPrefs.delete("zen.urlbar.show-domain-only-in-sidebar");
+    sharedPrefs.delete("zen.browser-toolbar.enabled");
+    sharedPrefs.delete("zen.developer-mode.unlocked");
+    Object.assign(globalThis, prev);
+  }
+});
+
+test("live folders manager / fetch reconciliation, empty-fetch guard, syncable state, and delete", async () => {
+  const { ZenLiveFoldersManager } =
+    await import("../src/zen/live-folders/ZenLiveFoldersManager.sys.mjs");
+  const removedTabs = [];
+  const addedTabs = [];
+  const makeTab = itemId => ({
+    attrs: new Map(itemId ? [["zen-live-folder-item-id", itemId]] : []),
+    getAttribute(k) {
+      return this.attrs.get(k) ?? null;
+    },
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    },
+    hasAttribute(k) {
+      return this.attrs.has(k);
+    },
+    querySelector: () => ({}),
+  });
+  const folder = {
+    id: "f1",
+    isZenFolder: true,
+    isLiveFolder: true,
+    collapsed: true,
+    tabs: [makeTab(null), makeTab("f1:keep"), makeTab("f1:old")],
+    resetButton: {
+      attrs: new Map(),
+      setAttribute(k, v) {
+        this.attrs.set(k, v);
+      },
+      removeAttribute(k) {
+        this.attrs.delete(k);
+      },
+    },
+    documentGlobal: {
+      gZenWorkspaces: { getWorkspaceFromId: () => ({ containerTabId: 2 }) },
+    },
+    getAttribute: () => "ws1",
+    addTabs: items => addedTabs.push(...items),
+    delete() {
+      this.deleted = true;
+    },
+  };
+  const fakeWindow = {
+    gBrowser: {
+      removeTabs: tabs =>
+        removedTabs.push(
+          ...tabs.map(t => t.getAttribute("zen-live-folder-item-id"))
+        ),
+      addTrustedTab: url => makeTab(null),
+      pinTab() {},
+      setIcon() {},
+    },
+    document: { l10n: { setArgs() {} } },
+  };
+  modules.set("resource://gre/modules/Timer.sys.mjs", {
+    setTimeout,
+    clearTimeout,
+  });
+  modules.set("resource:///modules/zen/ZenWindowSync.sys.mjs", {
+    ZenWindowSync: {
+      firstSyncedWindow: fakeWindow,
+      getItemFromWindow: () => folder,
+    },
+  });
+  const fakeLiveFolder = {
+    id: "f1",
+    state: {
+      url: "https://feed.test",
+      lastFetched: 123,
+      lastErrorId: "err",
+      interval: 60000,
+    },
+    constructor: { type: "rss" },
+    serialize() {
+      return { state: this.state };
+    },
+    stop() {
+      this.stopped = true;
+    },
+    requestSave() {},
+  };
+  ZenLiveFoldersManager.liveFolders.set("f1", fakeLiveFolder);
+  ZenLiveFoldersManager.dismissedItems = new Set([
+    "f1:skip",
+    "f1:stale",
+    "f2:other",
+  ]);
+
+  const syncable = ZenLiveFoldersManager.getSyncableFolderData("f1");
+  assert.deepEqual(syncable, {
+    type: "rss",
+    state: { url: "https://feed.test", interval: 60000 },
+  });
+
+  // Non-empty fetch prunes f1:stale, keeps f1:skip and f2:other, removes f1:old, adds f1:new.
+  ZenLiveFoldersManager.onLiveFolderFetch(fakeLiveFolder, [
+    { id: "keep", url: "https://feed.test/keep", title: "Keep" },
+    { id: "skip", url: "https://feed.test/skip", title: "Skip" },
+    { id: "new", url: "https://feed.test/new", title: "New" },
+  ]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(removedTabs, ["f1:old"]);
+  assert.equal(addedTabs.length, 1);
+  assert.equal(addedTabs[0].getAttribute("zen-live-folder-item-id"), "f1:new");
+  assert.deepEqual([...ZenLiveFoldersManager.dismissedItems].sort(), [
+    "f1:skip",
+    "f2:other",
+  ]);
+
+  // Empty fetch MUST NOT wipe f1:skip.
+  ZenLiveFoldersManager.onLiveFolderFetch(fakeLiveFolder, []);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual([...ZenLiveFoldersManager.dismissedItems].sort(), [
+    "f1:skip",
+    "f2:other",
+  ]);
+
+  // deleteFolder drops f1:* dismissals while preserving f2:other.
+  assert.equal(ZenLiveFoldersManager.deleteFolder("f1", true), true);
+  assert.equal(folder.deleted, true);
+  assert.equal(fakeLiveFolder.stopped, true);
+  assert.deepEqual([...ZenLiveFoldersManager.dismissedItems], ["f2:other"]);
+  ZenLiveFoldersManager.dismissedItems.clear();
 });

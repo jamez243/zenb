@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { ZenSpaceAddSwipe } from "resource:///modules/zen/ZenSpaceAddSwipe.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -209,23 +210,17 @@ export class ZenSpacesSwipe {
     event.preventDefault();
     event.stopPropagation();
 
-    const delta = event.delta * this.#swipeState.deltaMultiplier;
-    let translateX = this.#swipeState.lastDelta + delta;
-    // Add a force multiplier as we are translating the strip depending on how close to the edge we are
-    let forceMultiplier = Math.min(
-      1,
-      1 - Math.abs(translateX) / (stripWidth * 4.5)
-    ); // 4.5 instead of 4 to add a bit of a buffer
-    if (forceMultiplier > 0.5) {
-      translateX *= forceMultiplier;
-      this.#swipeState.lastDelta = delta + (translateX - delta) * 0.5;
-    } else {
-      translateX = this.#swipeState.lastDelta;
-    }
-
-    if (Math.abs(delta) > 0.9) {
+    const update = zenRust("motionSwipeUpdate", {
+      deltaRaw: event.delta,
+      deltaMultiplier: this.#swipeState.deltaMultiplier,
+      lastDelta: this.#swipeState.lastDelta,
+      stripWidth,
+    });
+    const translateX = update.translateX;
+    this.#swipeState.lastDelta = update.nextLastDelta;
+    if (update.clearAnimatedBackgrounds) {
       delete ws._hasAnimatedBackgrounds;
-      this.#swipeState.direction = delta > 0 ? "left" : "right";
+      this.#swipeState.direction = update.directionUpdate;
     }
 
     const currentWorkspace = ws.getActiveWorkspaceFromCache();
@@ -255,18 +250,16 @@ export class ZenSpacesSwipe {
    * @param {number} translateX - How far the strip has been dragged
    */
   #decideAction(translateX) {
-    if (!translateX) {
-      return;
-    }
-    const { allowed } = this.#swipeState;
-    const towardsLibrary = lazy.ZenLibrary.libraryOnRight
-      ? translateX < 0
-      : translateX > 0;
-
-    if (allowed.library && towardsLibrary) {
+    const action = zenRust("motionSwipeDecideAction", {
+      translateX,
+      allowedLibrary: this.#swipeState.allowed.library,
+      allowedAddSpace: this.#swipeState.allowed.addSpace,
+      libraryOnRight: lazy.ZenLibrary.libraryOnRight,
+    });
+    if (action === ZenSpacesSwipe.ACTIONS.LIBRARY) {
       this.#swipeState.action = ZenSpacesSwipe.ACTIONS.LIBRARY;
       lazy.ZenLibrary.startSwipe();
-    } else if (allowed.addSpace && !towardsLibrary) {
+    } else if (action === ZenSpacesSwipe.ACTIONS.ADD_SPACE) {
       this.#swipeState.action = ZenSpacesSwipe.ACTIONS.ADD_SPACE;
       this.#addSwipe.startSwipe();
     }
@@ -280,23 +273,22 @@ export class ZenSpacesSwipe {
     }
     event.preventDefault();
     event.stopPropagation();
-    const isRTL = document.documentElement.matches(":-moz-locale-dir(rtl)");
-    const moveForward =
-      (event.direction === SimpleGestureEvent.DIRECTION_RIGHT) !== isRTL;
-
-    const rawDirection = moveForward ? 1 : -1;
-    const direction = ws.naturalScroll ? -1 : 1;
+    const step = zenRust("motionSwipeDirection", {
+      isDirectionRight: event.direction === SimpleGestureEvent.DIRECTION_RIGHT,
+      isRtl: document.documentElement.matches(":-moz-locale-dir(rtl)"),
+      naturalScroll: !!ws.naturalScroll,
+    });
 
     switch (this.#swipeState.action) {
       case ZenSpacesSwipe.ACTIONS.LIBRARY:
-        lazy.ZenLibrary.stopSwipe(rawDirection * direction);
+        lazy.ZenLibrary.stopSwipe(step);
         return;
       case ZenSpacesSwipe.ACTIONS.ADD_SPACE:
         this.#addSwipe.endSwipe();
         return;
     }
 
-    await ws.changeWorkspaceShortcut(rawDirection * direction, true);
+    await ws.changeWorkspaceShortcut(step, true);
   }
 
   #onSwipeAnimationEnd() {

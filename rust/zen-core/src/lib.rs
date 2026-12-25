@@ -4,6 +4,7 @@
 
 pub mod boosts;
 pub mod crypto;
+pub mod fetch;
 pub mod gradient;
 pub mod integrations;
 pub mod kbs;
@@ -13,7 +14,9 @@ pub mod live_folders;
 pub mod media;
 pub mod migration;
 pub mod mods;
+pub mod motion;
 pub mod session;
+pub mod settings;
 pub mod share;
 pub mod split;
 pub mod sync;

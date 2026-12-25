@@ -5,6 +5,7 @@
 /* eslint-disable consistent-return */
 
 import { nsZenDOMOperatedFeature } from "chrome://browser/content/zen-components/ZenCommonUtils.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const GLANCE_BACKGROUND_SCALE = 0.97;
 const GLANCE_OPEN_BOUNCE = 0.2;
@@ -32,13 +33,6 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
 
   // Click handling
   #lastLinkClickData = { clientX: 0, clientY: 0, height: 0, width: 0 };
-
-  // Arc animation configuration
-  #ARC_CONFIG = Object.freeze({
-    ARC_STEPS: 90, // Browser interpolates between keyframes natively
-    MAX_ARC_HEIGHT: 30,
-    ARC_HEIGHT_RATIO: 0.4, // Arc height = distance * ratio (capped at MAX_ARC_HEIGHT)
-  });
 
   #GLANCE_ANIMATION_DURATION = Services.prefs.getIntPref(
     "zen.glance.animation-duration"
@@ -835,107 +829,21 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
    */
   #createGlanceArcSequence(data, direction, referenceRect = null) {
     const { clientX, clientY, width, height } = data;
-
     const tabPanelsRect =
       referenceRect ??
       window.windowUtils.getBoundsWithoutFlushing(gBrowser.tabpanels);
-
-    const widthPercent = 0.8;
-    const refWidth = tabPanelsRect.width * widthPercent;
-    const refHeight = tabPanelsRect.height;
-
-    // Calculate start and end positions based on direction
-    let startPosition, endPosition;
-    if (direction === "opening") {
-      startPosition = {
-        x: clientX + width / 2,
-        y: clientY + height / 2,
-        width,
-        height,
-      };
-      endPosition = {
-        x: tabPanelsRect.width / 2,
-        y: tabPanelsRect.height / 2,
-        width: tabPanelsRect.width * widthPercent,
-        height: tabPanelsRect.height,
-      };
-    } else {
-      // closing
-      startPosition = {
-        x: tabPanelsRect.width / 2,
-        y: tabPanelsRect.height / 2,
-        width: tabPanelsRect.width * widthPercent,
-        height: tabPanelsRect.height,
-      };
-      endPosition = {
-        x: Math.floor(clientX + width / 2),
-        y: Math.floor(clientY + height / 2),
-        width,
-        height,
-      };
-    }
-
-    // Calculate distance and arc parameters
-    const distance = this.#calculateDistance(startPosition, endPosition);
-    const { arcHeight, shouldArcDownward } = this.#calculateOptimalArc(
-      startPosition,
-      endPosition,
-      distance
-    );
-
-    const sequence = {
-      x: [],
-      y: [],
-      scaleY: [],
-      scaleX: [],
-    };
-
-    const steps = this.#ARC_CONFIG.ARC_STEPS;
-    const arcDirection = shouldArcDownward ? 1 : -1;
-
-    function easeOutCubic(t) {
-      return 1 - Math.pow(1 - t, 6);
-    }
-
-    const openingSpring = this.#openingSpring().progress;
-    function springEase(x) {
-      return openingSpring[Math.round(x * (openingSpring.length - 1))];
-    }
-
-    // First, create the main animation steps
-    for (let i = 0; i <= steps; i++) {
-      const progress = i / steps;
-      const eased =
-        direction === "opening" ? springEase(progress) : easeOutCubic(progress);
-
-      // Calculate size interpolation
-      const currentWidth =
-        startPosition.width + (endPosition.width - startPosition.width) * eased;
-      const currentHeight =
-        startPosition.height +
-        (endPosition.height - startPosition.height) * eased;
-      const scaleX = currentWidth / refWidth;
-      const scaleY = currentHeight / refHeight;
-
-      // Calculate position on arc
-      const distanceX = endPosition.x - startPosition.x;
-      const distanceY = endPosition.y - startPosition.y;
-
-      const x = startPosition.x + distanceX * eased;
-      const y =
-        startPosition.y +
-        distanceY * eased +
-        arcDirection * arcHeight * (1 - (2 * eased - 1) ** 2);
-
-      let translateX = x - currentWidth / 2;
-      let translateY = y - currentHeight / 2;
-      sequence.x.push(translateX);
-      sequence.y.push(translateY);
-      sequence.scaleX.push(scaleX);
-      sequence.scaleY.push(scaleY);
-    }
-
-    return sequence;
+    return zenRust("motionGlanceArcSequence", {
+      clientX,
+      clientY,
+      width,
+      height,
+      refWidth: tabPanelsRect.width,
+      refHeight: tabPanelsRect.height,
+      viewportHeight: window.innerHeight,
+      direction,
+      openingDurationMs: this.#GLANCE_ANIMATION_DURATION,
+      bounce: GLANCE_OPEN_BOUNCE,
+    });
   }
 
   /**
@@ -945,10 +853,10 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
    * @returns {number} Milliseconds
    */
   get #openingVisualDuration() {
-    return gZenUIManager.springVisualDuration(
-      this.#GLANCE_ANIMATION_DURATION,
-      GLANCE_OPEN_BOUNCE
-    );
+    return zenRust("motionSpringVisualDuration", {
+      durationMs: this.#GLANCE_ANIMATION_DURATION,
+      bounce: GLANCE_OPEN_BOUNCE,
+    });
   }
 
   /**
@@ -957,14 +865,10 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
    * @returns {{progress: number[], duration: number}}
    */
   #openingSpring() {
-    const spring = gZenUIManager.springProgress(
-      this.#openingVisualDuration,
-      GLANCE_OPEN_BOUNCE
-    );
-    return {
-      progress: this.#softenSettle(spring.progress),
-      duration: spring.duration,
-    };
+    return zenRust("motionOpeningSpring", {
+      durationMs: this.#GLANCE_ANIMATION_DURATION,
+      bounce: GLANCE_OPEN_BOUNCE,
+    });
   }
 
   /**
@@ -976,88 +880,7 @@ class nsZenGlanceManager extends nsZenDOMOperatedFeature {
    * @returns {number[]} The same number of samples.
    */
   #softenSettle(progress) {
-    const settleStretch = 2.2;
-    const settleOvershoot = 0.5;
-    const settleBlend = 0.35;
-    const last = progress.length - 1;
-    const arrival = progress.findIndex(value => value >= 1);
-    if (arrival <= 0 || arrival >= last) {
-      return progress;
-    }
-    const blend = Math.max(1, arrival * settleBlend);
-    const settling = position => {
-      const t = Math.min(
-        1,
-        Math.max(0, (position - (arrival - blend)) / (2 * blend))
-      );
-      return t * t * (3 - 2 * t);
-    };
-    const positions = [0];
-    while (positions.at(-1) < last) {
-      const position = positions.at(-1);
-      const rate = 1 + (1 / settleStretch - 1) * settling(position);
-      positions.push(Math.min(last, position + rate));
-    }
-    const sampleAt = (values, index) => {
-      const low = Math.floor(index);
-      const high = Math.min(values.length - 1, low + 1);
-      return values[low] + (values[high] - values[low]) * (index - low);
-    };
-    const softened = [];
-    for (let i = 0; i <= last; i++) {
-      const position = sampleAt(positions, (i / last) * (positions.length - 1));
-      const value = sampleAt(progress, position);
-      const overshoot = 1 + (settleOvershoot - 1) * settling(position);
-      softened.push(value > 1 ? 1 + (value - 1) * overshoot : value);
-    }
-    softened[last] = 1;
-    return softened;
-  }
-
-  /**
-   * Calculate distance between two positions
-   *
-   * @param {object} start - Start position
-   * @param {object} end - End position
-   * @returns {number} Distance
-   */
-  #calculateDistance(start, end) {
-    const distanceX = end.x - start.x;
-    const distanceY = end.y - start.y;
-    return Math.sqrt(distanceX * distanceX + distanceY * distanceY);
-  }
-
-  /**
-   * Calculate optimal arc parameters
-   *
-   * @param {object} startPosition - Start position
-   * @param {object} endPosition - End position
-   * @param {number} distance - Distance between positions
-   * @returns {object} Arc parameters
-   */
-  #calculateOptimalArc(startPosition, endPosition, distance) {
-    // Calculate available space for the arc
-    const availableTopSpace = Math.min(startPosition.y, endPosition.y);
-    const viewportHeight = window.innerHeight;
-    const availableBottomSpace =
-      viewportHeight - Math.max(startPosition.y, endPosition.y);
-
-    // Determine if we should arc downward or upward based on available space
-    const shouldArcDownward = availableBottomSpace > availableTopSpace;
-
-    // Use the space in the direction we're arcing
-    const availableSpace = shouldArcDownward
-      ? availableBottomSpace
-      : availableTopSpace;
-
-    // Limit arc height to a percentage of the available space
-    const arcHeight = Math.min(
-      distance * this.#ARC_CONFIG.ARC_HEIGHT_RATIO,
-      this.#ARC_CONFIG.MAX_ARC_HEIGHT,
-      availableSpace * 0.6
-    );
-
-    return { arcHeight, shouldArcDownward };
+    return zenRust("motionSoftenSettle", { progress });
   }
 
   /**

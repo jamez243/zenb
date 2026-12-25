@@ -6,15 +6,7 @@ import {
   nsZenDOMOperatedFeature,
   nsZenMultiWindowFeature,
 } from "chrome://browser/content/zen-components/ZenCommonUtils.mjs";
-
-const CONFIG = Object.freeze({
-  ANIMATION: {
-    ARC_STEPS: 60,
-    MAX_ARC_HEIGHT: 1200,
-    ARC_HEIGHT_RATIO: 2, // Arc height = distance * ratio (capped at MAX_ARC_HEIGHT)
-    SCALE_END: 0.45, // Final scale at destination
-  },
-});
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 class nsZenDownloadAnimation extends nsZenDOMOperatedFeature {
   async init() {
@@ -116,21 +108,14 @@ class nsZenDownloadAnimationElement extends HTMLElement {
     // Create and prepare the arc animation element
     const arcAnimationElement = this.#createArcAnimationElement(startPosition);
 
-    // Calculate optimal arc parameters based on available space
-    const distance = this.#calculateDistance(startPosition, endPosition);
-    const { arcHeight, shouldArcDownward } = this.#calculateOptimalArc(
-      startPosition,
-      endPosition,
-      distance
-    );
-    const distanceX = endPosition.clientX - startPosition.clientX;
-    const distanceY = endPosition.clientY - startPosition.clientY;
-    const arcSequence = this.#createArcAnimationSequence(
-      distanceX,
-      distanceY,
-      arcHeight,
-      shouldArcDownward
-    );
+    // Compute arc animation sequence in Rust.
+    const arcSequence = zenRust("motionDownloadArcSequence", {
+      startX: startPosition.clientX,
+      startY: startPosition.clientY,
+      endX: endPosition.clientX,
+      endY: endPosition.clientY,
+      viewportHeight: window.innerHeight,
+    });
 
     // Start the download animation
     await this.#startDownloadAnimation(
@@ -142,17 +127,15 @@ class nsZenDownloadAnimationElement extends HTMLElement {
   }
 
   #areTabsOnRightSide() {
-    const position = Services.prefs.getIntPref(
-      "zen.downloads.icon-popup-position",
-      0
-    );
-    if (position === 1) {
-      return false;
-    }
-    if (position === 2) {
-      return true;
-    }
-    return Services.prefs.getBoolPref("zen.tabs.vertical.right-side");
+    return zenRust("motionDownloadTabsOnRight", {
+      popupPosition: Services.prefs.getIntPref(
+        "zen.downloads.icon-popup-position",
+        0
+      ),
+      verticalRightSide: Services.prefs.getBoolPref(
+        "zen.tabs.vertical.right-side"
+      ),
+    });
   }
 
   #determineEndPosition() {
@@ -213,40 +196,6 @@ class nsZenDownloadAnimationElement extends HTMLElement {
     return animationElement;
   }
 
-  #calculateOptimalArc(startPosition, endPosition, distance) {
-    // Calculate available space for the arc
-    const availableTopSpace = Math.min(
-      startPosition.clientY,
-      endPosition.clientY
-    );
-    const viewportHeight = window.innerHeight;
-    const availableBottomSpace =
-      viewportHeight - Math.max(startPosition.clientY, endPosition.clientY);
-
-    // Determine if we should arc downward or upward based on available space
-    const shouldArcDownward = availableBottomSpace > availableTopSpace;
-
-    // Use the space in the direction we're arcing
-    const availableSpace = shouldArcDownward
-      ? availableBottomSpace
-      : availableTopSpace;
-
-    // Limit arc height to a percentage of the available space
-    const arcHeight = Math.min(
-      distance * CONFIG.ANIMATION.ARC_HEIGHT_RATIO,
-      CONFIG.ANIMATION.MAX_ARC_HEIGHT,
-      availableSpace * 0.8
-    );
-
-    return { arcHeight, shouldArcDownward };
-  }
-
-  #calculateDistance(start, end) {
-    const distanceX = end.clientX - start.clientX;
-    const distanceY = end.clientY - start.clientY;
-    return Math.sqrt(distanceX * distanceX + distanceY * distanceY);
-  }
-
   async #startDownloadAnimation(
     areTabsPositionedRight,
     isDownloadButtonVisible,
@@ -275,82 +224,6 @@ class nsZenDownloadAnimationElement extends HTMLElement {
       );
       this.#cleanArcAnimation(arcAnimationElement);
     }
-  }
-
-  #createArcAnimationSequence(
-    distanceX,
-    distanceY,
-    arcHeight,
-    shouldArcDownward
-  ) {
-    const sequence = { offset: [], opacity: [], transform: [] };
-
-    const arcDirection = shouldArcDownward ? 1 : -1;
-    const steps = CONFIG.ANIMATION.ARC_STEPS;
-    const endScale = CONFIG.ANIMATION.SCALE_END;
-
-    function easeInOutQuad(t) {
-      return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
-    }
-
-    let previousRotation = 0;
-    for (let i = 0; i <= steps; i++) {
-      const progress = i / steps;
-      const eased = easeInOutQuad(progress);
-
-      // Calculate opacity changes
-      let opacity;
-      if (progress < 0.3) {
-        // Fade in during first 30%
-        opacity = 0.3 + (progress / 0.3) * 0.6;
-      } else if (progress < 0.98) {
-        // Slight increase to full opacity
-        opacity = 0.9 + ((progress - 0.3) / 0.6) * 0.1;
-      } else {
-        // Decrease opacity in the final steps
-        opacity = 1 - ((progress - 0.9) / 0.1) * 1;
-      }
-
-      // Calculate scaling changes
-      let scale;
-      if (progress < 0.5) {
-        scale = 0.5 + (progress / 0.5) * 1.3;
-      } else {
-        scale = 1.8 - ((progress - 0.5) / 0.5) * (1.8 - endScale);
-      }
-
-      // Position on arc
-      const x = distanceX * eased;
-      const y =
-        distanceY * eased +
-        arcDirection * arcHeight * (1 - (2 * eased - 1) ** 2);
-
-      // Calculate rotation to point in the direction of movement
-      let rotation = previousRotation;
-      if (i > 0) {
-        const prevEased = easeInOutQuad((i - 1) / steps);
-
-        const prevX = distanceX * prevEased;
-        const prevAdjustedProgress = prevEased * 2 - 1;
-        const prevVerticalOffset =
-          arcDirection * arcHeight * (1 - prevAdjustedProgress * 2);
-        const prevY = distanceY * prevEased + prevVerticalOffset;
-
-        const targetRotation =
-          Math.atan2(y - prevY, x - prevX) * (180 / Math.PI);
-
-        rotation += (targetRotation - previousRotation) * 0.01;
-        previousRotation = rotation;
-      }
-
-      sequence.offset.push(progress);
-      sequence.opacity.push(opacity);
-      sequence.transform.push(
-        `translate(calc(${x}px - 50%), calc(${y}px - 50%)) rotate(${rotation}deg) scale(${scale})`
-      );
-    }
-
-    return sequence;
   }
 
   #cleanArcAnimation(element) {
@@ -533,20 +406,15 @@ class nsZenDownloadAnimationElement extends HTMLElement {
 
     const rect = element.getBoundingClientRect();
 
-    // Element must be in the viewport
-    // Is 1 and no 0 because if you pin the download button in the overflow menu
-    // the download button is in the viewport but in the position 0,0 so this
-    // avoid this case
-    if (
-      rect.bottom < 1 ||
-      rect.right < 1 ||
-      rect.top > window.innerHeight ||
-      rect.left > window.innerWidth
-    ) {
-      return false;
-    }
-
-    return true;
+    // Element must be in the viewport (1 instead of 0 to exclude overflow (0,0)).
+    return zenRust("motionIsRectVisible", {
+      top: rect.top,
+      left: rect.left,
+      bottom: rect.bottom,
+      right: rect.right,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
   }
 }
 

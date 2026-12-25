@@ -3,6 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import { UrlbarShared } from "chrome://browser/content/urlbar/UrlbarShared.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const SEARCH_MODE_ANIMATION_RESET_MS = 1000;
 const SITE_SEARCH_SPACE_KEY_PREF = "zen.urlbar.site-search.space-key";
@@ -305,10 +306,13 @@ export class nsZenUrlbarController {
    * @returns {boolean}
    */
   matchesCloseToken(closeToken, event) {
-    return (
-      typeof closeToken?.id === "number" &&
-      event?.detail?.closeSeq === closeToken.id
-    );
+    return zenRust("urlbarMatchesCloseToken", {
+      tokenId: typeof closeToken?.id === "number" ? closeToken.id : null,
+      eventCloseSeq:
+        typeof event?.detail?.closeSeq === "number"
+          ? event.detail.closeSeq
+          : null,
+    });
   }
 
   #clearSessionData() {
@@ -691,21 +695,10 @@ export class nsZenUrlbarController {
       (gZenVerticalTabsManager._hasSetSingleToolbar && this.showDomainOnly) ||
       gZenVerticalTabsManager.isLittleWindow
     ) {
-      let url = BrowserUIUtils.removeSingleTrailingSlashFromURL(aURL);
-      let stripped = url.startsWith("https://") ? url.split("/")[2] : url;
-      if (stripped.startsWith("www.")) {
-        stripped = stripped.substring(4);
-      }
-      return stripped;
+      const url = BrowserUIUtils.removeSingleTrailingSlashFromURL(aURL);
+      return zenRust("urlbarTrimDomain", { url });
     }
     return BrowserUIUtils.trimURL(aURL);
-  }
-
-  #urlStringsDomainMatch(url1, url2) {
-    if (!url1.startsWith("http") || !url2?.startsWith("http")) {
-      return false;
-    }
-    return Services.io.newURI(url1).host === Services.io.newURI(url2).host;
   }
 
   /**
@@ -720,14 +713,30 @@ export class nsZenUrlbarController {
   getOpenUILinkWhere(url, browser, openUILinkWhere) {
     try {
       const tab = gBrowser.getTabForBrowser(browser);
-      if (
+      const currentUrl = browser.currentURI?.spec ?? null;
+      const shouldCheckHosts =
         openUILinkWhere === "current" &&
-        !this.#urlStringsDomainMatch(url, browser.currentURI.spec) &&
         tab.pinned &&
-        Services.prefs.getBoolPref("zen.tabs.open-pinned-in-new-tab")
+        Services.prefs.getBoolPref("zen.tabs.open-pinned-in-new-tab");
+      let urlHost = null;
+      let currentHost = null;
+      if (
+        shouldCheckHosts &&
+        url.startsWith("http") &&
+        currentUrl?.startsWith("http")
       ) {
-        return "tab";
+        urlHost = Services.io.newURI(url).host;
+        currentHost = Services.io.newURI(currentUrl).host;
       }
+      return zenRust("urlbarOpenLinkWhere", {
+        url,
+        currentUrl,
+        urlHost,
+        currentHost,
+        openWhere: openUILinkWhere,
+        isPinned: !!tab.pinned,
+        openPinnedInNewTab: shouldCheckHosts,
+      });
     } catch (e) {
       console.error("Error in getOpenUILinkWhere:", e);
     }

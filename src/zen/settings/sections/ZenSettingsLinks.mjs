@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -25,10 +27,6 @@ const kTriggers = [
   },
 ];
 const kIsMac = Services.appinfo.OS == "Darwin";
-const kAccel = kIsMac ? "meta" : "ctrl";
-const kModifierNames = kIsMac
-  ? { ctrl: "⌃", alt: "⌥", shift: "⇧", meta: "⌘" }
-  : { ctrl: "Ctrl", alt: "Alt", shift: "Shift", meta: "Meta" };
 
 export class ZenSettingsLinks {
   constructor(settings) {
@@ -65,20 +63,7 @@ export class ZenSettingsLinks {
   }
 
   static triggerDisplay(value) {
-    const keys = value
-      .split("+")
-      .map(key => key.trim().toLowerCase())
-      .map(key => (key == "accel" ? kAccel : key));
-    if (keys.some(key => !(key in kModifierNames))) {
-      return null;
-    }
-    if (keys.length == 1 && keys[0] == "shift") {
-      return "Shift";
-    }
-    return Object.keys(kModifierNames)
-      .filter(key => keys.includes(key))
-      .map(key => kModifierNames[key])
-      .join(kIsMac ? "" : "+");
+    return zenRust("settingsTriggerDisplay", { value, isMac: kIsMac });
   }
 
   #initTrigger({ id, l10nId, pref, fallback }) {

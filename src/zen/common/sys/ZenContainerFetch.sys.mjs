@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
   NetUtil: "resource://gre/modules/NetUtil.sys.mjs",
@@ -18,17 +20,10 @@ ChromeUtils.defineESModuleGetters(lazy, {
  * @returns {string|null} The normalized, validated label, or null if invalid.
  */
 export function normalizeEncodingLabel(label) {
-  const l = (label || "").trim();
-  if (!l) {
+  if (!label) {
     return null;
   }
-  try {
-    // TextDecoder constructor handles aliases and validation.
-    return new TextDecoder(l).encoding;
-  } catch (e) {
-    // The label was invalid or unsupported.
-  }
-  return null;
+  return zenRust("fetchNormalizeEncodingLabel", { label: String(label) });
 }
 
 /**
@@ -43,62 +38,19 @@ export function normalizeEncodingLabel(label) {
  * @returns {string} A validated, effective charset label for TextDecoder.
  */
 export function sniffCharset(bytes, headerCharset = "") {
-  // 1. BOM detection (highest priority)
-  if (
-    bytes.length >= 3 &&
-    bytes[0] === 0xef &&
-    bytes[1] === 0xbb &&
-    bytes[2] === 0xbf
-  ) {
-    return "utf-8";
-  }
-  if (bytes.length >= 2) {
-    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
-      return "utf-16be";
-    }
-    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
-      return "utf-16le";
-    }
-  }
-
-  // 2. Scan the first 8KB for a meta-declared charset. This is checked before
-  // the HTTP header as a heuristic for misconfigured servers where the HTML
-  // is more likely to be correct.
+  const bom = Array.from(bytes.subarray(0, 3));
+  let head = "";
   try {
     const headLen = Math.min(bytes.length, 8192);
-    const head = new TextDecoder("windows-1252").decode(
-      bytes.subarray(0, headLen)
-    );
-
-    const metaCharsetRegex = /<meta\s+charset\s*=\s*["']?([a-z0-9_-]+)/i;
-    let match = head.match(metaCharsetRegex);
-
-    if (!match) {
-      const httpEquivRegex =
-        /<meta\s+http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([a-z0-9_-]+)/i;
-      match = head.match(httpEquivRegex);
-    }
-
-    if (match && match[1]) {
-      const norm = normalizeEncodingLabel(match[1]);
-      if (norm) {
-        return norm;
-      }
-    }
+    head = new TextDecoder("windows-1252").decode(bytes.subarray(0, headLen));
   } catch (e) {
     // Ignore errors during meta scan and fall through.
   }
-
-  // 3. Use charset from HTTP header if it's valid.
-  if (headerCharset) {
-    const norm = normalizeEncodingLabel(headerCharset);
-    if (norm) {
-      return norm;
-    }
-  }
-
-  // 4. Default to UTF-8 if no other charset is found.
-  return "utf-8";
+  return zenRust("fetchSniffCharset", {
+    bom,
+    head,
+    headerCharset: headerCharset || null,
+  });
 }
 
 /**
@@ -200,17 +152,17 @@ export function fetchWithContainer(
         contentType = http.getResponseHeader("content-type");
       } catch (ex) {}
 
+      const parsedType = zenRust("fetchParseContentType", { contentType });
       if (
         contentType &&
-        !lazy.NetworkHelper.isTextMimeType(contentType.split(";")[0].trim())
+        !lazy.NetworkHelper.isTextMimeType(parsedType.mimeType)
       ) {
         request.cancel(Cr.NS_ERROR_FILE_UNKNOWN_TYPE);
       }
 
       // Save charset without quotes or spaces for TextDecoder
-      const match = contentType.match(/charset=["' ]*([^;"' ]+)/i);
-      if (match) {
-        headerCharset = match[1];
+      if (parsedType.charset) {
+        headerCharset = parsedType.charset;
       }
 
       // Enforce max length if provided by server
@@ -238,7 +190,7 @@ export function fetchWithContainer(
       let effectiveCharset = "utf-8";
 
       const mimeType = contentType
-        ? contentType.split(";")[0].trim().toLowerCase()
+        ? zenRust("fetchParseContentType", { contentType }).mimeType
         : "";
       if (mimeType === "text/html") {
         effectiveCharset = sniffCharset(bytes, headerCharset);
