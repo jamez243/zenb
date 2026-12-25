@@ -2559,6 +2559,25 @@ test("session / unmodified browser_collect_tab_state.js and backup/migration/win
     assert.equal(migrated.windows[0].tabs[0].zenStaticLabel, "Renamed Pin");
     assert.equal(migrated.windows[0].tabs[1].zenStaticLabel, undefined);
     assert.equal(migrated.windows[0].tabs[2].zenStaticLabel, "KeepMe");
+    assert.deepEqual(
+      zenRust("sessionMigratePinLabels", {
+        pins: [{ uuid: null, title: "NullPin", editedTitle: true }],
+        storeIds: [null, ""],
+      }),
+      [{ action: "leave" }, { action: "leave" }]
+    );
+    assert.deepEqual(
+      zenRust("sessionSelectMigrationWindowFallback", {
+        hasWindows: false,
+        closedWindows: [
+          { isPrivate: true },
+          { isPopup: true },
+          { isTaskbarTab: true },
+          { isZenUnsynced: true },
+        ],
+      }),
+      { action: "useClosedWindow", index: 3 }
+    );
     delete ZenSessionStore._shouldRunMigration;
     delete ZenSessionStore._migrationData;
   } finally {
@@ -2838,14 +2857,34 @@ test("toolbar & portrait / unmodified test_local_development_uris and color/addr
         }
         return parsed.hostname.replace(/^\[|\]$/g, "");
       },
-      displayHost: parsed.hostname.replace(/^\[|\]$/g, ""),
-      host: parsed.hostname.replace(/^\[|\]$/g, ""),
-      hostPort: parsed.host,
+      get displayHost() {
+        if (!hasHost) {
+          throw new Error("NS_ERROR_FAILURE");
+        }
+        return parsed.hostname.replace(/^\[|\]$/g, "");
+      },
+      host: hasHost ? parsed.hostname.replace(/^\[|\]$/g, "") : "",
+      hostPort: hasHost ? parsed.host : "",
       displaySpec: spec,
     };
   };
+  const prevCc = globalThis.Cc;
+  globalThis.Cc = {
+    ...prevCc,
+    "@mozilla.org/zen/boosts-backend;1": {
+      getService: () => ({ resolveColor: (_ctx, color) => color }),
+    },
+  };
+  modules.set("resource:///modules/BrowserUIUtils.sys.mjs", {
+    BrowserUIUtils: { trimURL: s => s.replace(/^https?:\/\//, "") },
+  });
   globalThis.Services = {
     ...prevServices,
+    prefs: {
+      ...prevServices.prefs,
+      getBoolPref: (key, fallback = false) => sharedPrefs.get(key) ?? fallback,
+      getStringPref: (key, fallback = "") => sharedPrefs.get(key) ?? fallback,
+    },
     io: {
       newURI: makeFakeUri,
       createExposableURI: uri => uri,
@@ -2930,8 +2969,131 @@ test("toolbar & portrait / unmodified test_local_development_uris and color/addr
       "localhost:5173"
     );
 
-    // Verify ZenBrowserToolbar class instantiates cleanly.
-    assert.equal(typeof ZenBrowserToolbar, "function");
+    // End-to-end ZenBrowserToolbar #addressParts and setColor regression test.
+    const makeToolbarEl = () => {
+      const attrs = new Map();
+      const children = new Map();
+      const styles = new Map();
+      return {
+        value: "",
+        style: {
+          backgroundColor: "",
+          colorScheme: "",
+          setProperty: (k, v) => styles.set(k, v),
+          removeProperty(k) {
+            if (k === "background-color") {
+              this.backgroundColor = "";
+            }
+            if (k === "color-scheme") {
+              this.colorScheme = "";
+            }
+            styles.delete(k);
+          },
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: k => attrs.get(k) ?? null,
+        hasAttribute: k => attrs.has(k),
+        removeAttribute: k => attrs.delete(k),
+        toggleAttribute(k, force) {
+          const on = force === undefined ? !attrs.has(k) : !!force;
+          if (on) {
+            attrs.set(k, "");
+          } else {
+            attrs.delete(k);
+          }
+          return on;
+        },
+        addEventListener() {},
+        querySelector(sel) {
+          if (!children.has(sel)) {
+            children.set(sel, makeToolbarEl());
+          }
+          return children.get(sel);
+        },
+        remove() {},
+      };
+    };
+    const toolbarEl = makeToolbarEl();
+    const stackParent = makeToolbarEl();
+    const stack = {
+      prepend() {},
+      parentElement: { parentElement: stackParent },
+    };
+    const browser = {
+      currentURI: makeFakeUri("about:blank"),
+      canGoBack: false,
+      canGoForward: false,
+      browsingContext: { currentWindowGlobal: null },
+      closest: sel => (sel === ".browserStack" ? stack : null),
+    };
+    const menuEl = { hidden: true };
+    const docRoot = makeToolbarEl();
+    docRoot.setAttribute("zen-single-toolbar", "true");
+    const tbWin = {
+      document: {
+        documentElement: docRoot,
+        getElementById: id =>
+          id === "zen-browser-toolbar-menu" ? menuEl : { content: {} },
+        importNode: () => ({ firstElementChild: toolbarEl }),
+      },
+      gBrowser: {
+        selectedBrowser: browser,
+        getTabForBrowser: () => ({ hasAttribute: () => false }),
+      },
+      Event: class Event {
+        constructor(type) {
+          this.type = type;
+        }
+      },
+      dispatchEvent() {},
+      performance: { now: () => 500 },
+    };
+    sharedPrefs.set("zen.browser-toolbar.enabled", true);
+    sharedPrefs.set("zen.browser-toolbar.tint-from-page", false);
+    sharedPrefs.set("zen.browser-toolbar.full-url", false);
+    try {
+      const tb = new ZenBrowserToolbar(tbWin);
+      tb.toggle(browser, "split", true);
+      const addr = toolbarEl.querySelector(".zen-browser-toolbar-address");
+      assert.equal(addr.getAttribute("value"), "about:blank");
+      assert.equal(
+        addr
+          .querySelector(".zen-browser-toolbar-address-path")
+          .getAttribute("value"),
+        "about:blank"
+      );
+
+      browser.currentURI = makeFakeUri("https://docs.example.com/guide/");
+      tb.onPageLoaded(browser);
+      assert.equal(addr.getAttribute("value"), "docs.example.com");
+      assert.equal(
+        addr
+          .querySelector(".zen-browser-toolbar-address-subdomain")
+          .getAttribute("value"),
+        "\u200edocs.\u200e"
+      );
+      assert.equal(
+        addr
+          .querySelector(".zen-browser-toolbar-address-domain")
+          .getAttribute("value"),
+        "example.com"
+      );
+      assert.equal(
+        addr
+          .querySelector(".zen-browser-toolbar-address-path")
+          .getAttribute("value"),
+        ""
+      );
+
+      tb.setColor(browser, [20, 40, 160]);
+      assert.equal(toolbarEl.style.backgroundColor, "rgb(20,40,160)");
+      assert.equal(toolbarEl.style.colorScheme, "dark");
+    } finally {
+      sharedPrefs.delete("zen.browser-toolbar.enabled");
+      sharedPrefs.delete("zen.browser-toolbar.tint-from-page");
+      sharedPrefs.delete("zen.browser-toolbar.full-url");
+      globalThis.Cc = prevCc;
+    }
 
     // Portrait capture helpers.
     assert.equal(

@@ -244,7 +244,10 @@ pub fn select_migration_window_fallback(
     if has_windows {
         return MigrationWindowFallback::Keep;
     }
-    if let Some(index) = closed_windows.iter().position(is_normal_window) {
+    if let Some(index) = closed_windows
+        .iter()
+        .position(|win| !win.is_popup && !win.is_taskbar_tab && !win.is_private)
+    {
         return MigrationWindowFallback::UseClosedWindow { index };
     }
     MigrationWindowFallback::CreateEmpty
@@ -277,10 +280,10 @@ pub fn migrate_pin_static_labels(
     store_ids
         .iter()
         .map(|store_id| {
-            let Some(pin) = pins
-                .iter()
-                .find(|pin| pin.uuid.as_deref() == store_id.as_deref())
-            else {
+            let Some(id) = store_id.as_deref().filter(|s| !s.is_empty()) else {
+                return PinLabelAction::Leave;
+            };
+            let Some(pin) = pins.iter().find(|pin| pin.uuid.as_deref() == Some(id)) else {
                 return PinLabelAction::Leave;
             };
             if pin.edited_title
@@ -531,7 +534,11 @@ mod tests {
                 ..Default::default()
             },
             WindowFlags {
-                is_zen_unsynced: false,
+                is_taskbar_tab: true,
+                ..Default::default()
+            },
+            WindowFlags {
+                is_zen_unsynced: true,
                 ..Default::default()
             },
         ];
@@ -541,14 +548,19 @@ mod tests {
         );
         assert_eq!(
             select_migration_window_fallback(false, &closed),
-            MigrationWindowFallback::UseClosedWindow { index: 2 }
+            MigrationWindowFallback::UseClosedWindow { index: 3 }
         );
         assert_eq!(
-            select_migration_window_fallback(false, &closed[..2]),
+            select_migration_window_fallback(false, &closed[..3]),
             MigrationWindowFallback::CreateEmpty
         );
 
         let pins = vec![
+            MigrationPin {
+                uuid: None,
+                title: Some("Bad".to_owned()),
+                edited_title: true,
+            },
             MigrationPin {
                 uuid: Some("p1".to_owned()),
                 title: Some("Custom".to_owned()),
@@ -574,6 +586,8 @@ mod tests {
             migrate_pin_static_labels(
                 &pins,
                 &[
+                    None,
+                    Some(String::new()),
                     Some("p1".to_owned()),
                     Some("p2".to_owned()),
                     Some("p3".to_owned()),
@@ -581,6 +595,8 @@ mod tests {
                 ]
             ),
             vec![
+                PinLabelAction::Leave,
+                PinLabelAction::Leave,
                 PinLabelAction::Set {
                     title: "Custom".to_owned(),
                 },

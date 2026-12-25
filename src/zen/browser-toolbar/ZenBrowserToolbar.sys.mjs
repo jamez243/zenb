@@ -634,15 +634,19 @@ export class ZenBrowserToolbar extends ZenUIComponent {
   }
 
   #addressParts(exposable, spec) {
+    let displayHost = null;
     let baseDomain = null;
-    if (exposable) {
+    if (exposable && /^https?$/.test(exposable.scheme)) {
+      try {
+        displayHost = exposable.displayHost;
+      } catch {}
       try {
         baseDomain = Services.eTLD.getBaseDomain(exposable);
       } catch {}
     }
     return zenRust("toolbarAddressParts", {
       scheme: exposable?.scheme ?? null,
-      displayHost: exposable?.displayHost ?? null,
+      displayHost,
       baseDomain,
       spec,
       fullUrl: Services.prefs.getBoolPref(
