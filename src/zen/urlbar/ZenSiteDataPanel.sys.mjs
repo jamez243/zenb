@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const ADDONS_BUTTONS_HIDDEN = Services.prefs.getBoolPref(
   "zen.theme.hide-unified-extensions-button",
@@ -25,12 +26,6 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 export class nsZenSiteDataPanel {
-  #iconMap = {
-    install: "extension",
-    "site-protection": "shield",
-    "developer-mode": "developer",
-  };
-
   constructor(window) {
     this.window = window;
     this.document = window.document;
@@ -438,11 +433,7 @@ export class nsZenSiteDataPanel {
    * @returns {boolean} True if the button should be hidden, false otherwise.
    */
   #canCopyUrl(uri) {
-    if (!uri) {
-      return false;
-    }
-
-    return uri.scheme.startsWith("http");
+    return zenRust("siteDataCanCopyUrl", { scheme: uri?.scheme ?? null });
   }
 
   #resetSiteOptionsList() {
@@ -457,188 +448,91 @@ export class nsZenSiteDataPanel {
   #setSiteSecurityInfo() {
     const { gIdentityHandler } = this.window;
     const button = this.document.getElementById("zen-site-data-security-info");
-
-    if (gIdentityHandler._isSecureInternalUI) {
+    const result = zenRust("siteDataSecurityIdentity", {
+      isSecureInternalUi: !!gIdentityHandler._isSecureInternalUI,
+      hasExtensionPolicy: !!gIdentityHandler._pageExtensionPolicy,
+      uriHasHost: !!gIdentityHandler._uriHasHost,
+      isSecureConnection: !!gIdentityHandler._isSecureConnection,
+      isCertUserOverridden: !!gIdentityHandler._isCertUserOverridden,
+      isCertErrorPage: !!gIdentityHandler._isCertErrorPage,
+      isAboutHttpsOnlyErrorPage: !!gIdentityHandler._isAboutHttpsOnlyErrorPage,
+    });
+    if (result.hidden) {
       button.parentNode.hidden = true;
       return;
     }
-
-    let identity;
-    if (gIdentityHandler._pageExtensionPolicy) {
-      this.document.l10n.setAttributes(
-        button,
-        "zen-site-data-security-info-extension"
-      );
-      identity = "extension";
-    } else if (
-      gIdentityHandler._uriHasHost &&
-      gIdentityHandler._isSecureConnection &&
-      !gIdentityHandler._isCertUserOverridden &&
-      !gIdentityHandler._isCertErrorPage &&
-      !gIdentityHandler._isAboutHttpsOnlyErrorPage
-    ) {
-      this.document.l10n.setAttributes(
-        button,
-        "zen-site-data-security-info-secure"
-      );
-      identity = "secure";
-    } else {
-      this.document.l10n.setAttributes(
-        button,
-        "zen-site-data-security-info-not-secure"
-      );
-      identity = "not-secure";
-    }
-
+    this.document.l10n.setAttributes(button, result.l10nId);
     button.parentNode.hidden = false;
-    button.setAttribute("identity", identity);
+    button.setAttribute("identity", result.identity);
   }
 
   #setSitePermissions() {
-    const { gBrowser, SitePermissions } = this.window;
+    const { gBrowser, SitePermissions, gProtectionsHandler } = this.window;
     const list = this.document.getElementById("zen-site-data-settings-list");
     const section = list.closest(".zen-site-data-section");
 
     // show permission icons
-    let permissions = SitePermissions.getAllPermissionDetailsForBrowser(
+    const rawPermissions = SitePermissions.getAllPermissionDetailsForBrowser(
       gBrowser.selectedBrowser
     );
-
-    // Don't display origin-keyed 3rdPartyStorage permissions that are covered by
-    // site-keyed 3rdPartyFrameStorage permissions.
-    let thirdPartyStorageSites = new Set(
-      permissions
-        .map(function (permission) {
-          let [id, key] = permission.id.split(
-            SitePermissions.PERM_KEY_DELIMITER
-          );
-          if (id == "3rdPartyFrameStorage" || id == "3rdPartyStorage") {
-            return key;
-          }
-          return null;
-        })
-        .filter(function (key) {
-          return key != null;
-        })
-    );
-    permissions = permissions.filter(function (permission) {
-      let [id, key] = permission.id.split(SitePermissions.PERM_KEY_DELIMITER);
-      if (id != "3rdPartyStorage") {
-        return true;
+    this._sharingState = gBrowser.selectedTab._sharingState;
+    const uri = gBrowser.currentURI;
+    const developerModeVisible =
+      Services.prefs.getBoolPref("zen.browser-toolbar.enabled", false) &&
+      (uri.schemeIs("http") || uri.schemeIs("https")) &&
+      (lazy.isLocalDevelopmentURI(uri) || lazy.isDeveloperModeUnlocked());
+    const permInputs = rawPermissions.map(permission => {
+      const [id, key] = permission.id.split(SitePermissions.PERM_KEY_DELIMITER);
+      let originSite = null;
+      if (id == "3rdPartyStorage" && key != null) {
+        try {
+          originSite = Services.eTLD.getSite(Services.io.newURI(key));
+        } catch {}
       }
-      try {
-        let origin = Services.io.newURI(key);
-        let site = Services.eTLD.getSite(origin);
-        return !thirdPartyStorageSites.has(site);
-      } catch {
-        return false;
-      }
+      return {
+        id: permission.id,
+        state: permission.state,
+        scope: permission.scope ?? null,
+        originSite,
+      };
+    });
+    const items = zenRust("siteDataBuildPermissions", {
+      permissions: permInputs,
+      permKeyDelimiter: SitePermissions.PERM_KEY_DELIMITER,
+      allow: SitePermissions.ALLOW,
+      block: SitePermissions.BLOCK,
+      prompt: SitePermissions.PROMPT,
+      autoplayBlockedAll: SitePermissions.AUTOPLAY_BLOCKED_ALL,
+      scopeRequest: SitePermissions.SCOPE_REQUEST,
+      scopePersistent: SitePermissions.SCOPE_PERSISTENT,
+      sharing: {
+        geo: !!this._sharingState?.geo,
+        xr: !!this._sharingState?.xr,
+        camera: this._sharingState?.webRTC?.camera ?? null,
+        microphone: this._sharingState?.webRTC?.microphone ?? null,
+        screen: this._sharingState?.webRTC?.screen ?? null,
+      },
+      scheme: uri.scheme ?? null,
+      hasProtectionException: !!gProtectionsHandler.hasException,
+      developerModeVisible,
+      developerModeAllowed: developerModeVisible
+        ? lazy.isDeveloperModeAllowed(uri)
+        : false,
     });
 
-    this._sharingState = gBrowser.selectedTab._sharingState;
-
-    if (this._sharingState?.geo) {
-      let geoPermission = permissions.find(perm => perm.id === "geo");
-      if (!geoPermission) {
-        permissions.push({
-          id: "geo",
-          state: SitePermissions.ALLOW,
-          scope: SitePermissions.SCOPE_REQUEST,
-          sharingState: true,
-        });
-      }
-    }
-
-    if (this._sharingState?.xr) {
-      let xrPermission = permissions.find(perm => perm.id === "xr");
-      if (!xrPermission) {
-        permissions.push({
-          id: "xr",
-          state: SitePermissions.ALLOW,
-          scope: SitePermissions.SCOPE_REQUEST,
-          sharingState: true,
-        });
-      }
-    }
-
-    if (this._sharingState?.webRTC) {
-      let webrtcState = this._sharingState.webRTC;
-      // If WebRTC device or screen are in use, we need to find
-      // the associated ALLOW permission item to set the sharingState field.
-      for (let id of ["camera", "microphone", "screen"]) {
-        if (webrtcState[id]) {
-          let found = false;
-          for (let permission of permissions) {
-            let [permId] = permission.id.split(
-              SitePermissions.PERM_KEY_DELIMITER
-            );
-            if (permId != id || permission.state != SitePermissions.ALLOW) {
-              continue;
-            }
-            found = true;
-          }
-          if (!found) {
-            // If the ALLOW permission item we were looking for doesn't exist,
-            // the user has temporarily allowed sharing and we need to add
-            // an item in the permissions array to reflect this.
-            permissions.push({
-              id,
-              state: SitePermissions.ALLOW,
-              scope: SitePermissions.SCOPE_REQUEST,
-              sharingState: webrtcState[id],
-            });
-          }
-        }
-      }
-    }
-
-    // Add site protection permissions if needed.
-    const { gProtectionsHandler } = this.window;
-    if (
-      gBrowser.currentURI.schemeIs("http") ||
-      gBrowser.currentURI.schemeIs("https") ||
-      gBrowser.currentURI.schemeIs("ftp")
-    ) {
-      permissions.push({
-        id: "site-protection",
-        state: gProtectionsHandler.hasException
-          ? SitePermissions.BLOCK
-          : SitePermissions.ALLOW,
-        scope: SitePermissions.SCOPE_PERSISTENT,
-      });
-    }
-
-    if (
-      Services.prefs.getBoolPref("zen.browser-toolbar.enabled", false) &&
-      (gBrowser.currentURI.schemeIs("http") ||
-        gBrowser.currentURI.schemeIs("https")) &&
-      (lazy.isLocalDevelopmentURI(gBrowser.currentURI) ||
-        lazy.isDeveloperModeUnlocked())
-    ) {
-      permissions.push({
-        id: "developer-mode",
-        state: lazy.isDeveloperModeAllowed(gBrowser.currentURI)
-          ? SitePermissions.ALLOW
-          : SitePermissions.BLOCK,
-        scope: SitePermissions.SCOPE_PERSISTENT,
-      });
-    }
-
-    for (let permission of permissions) {
-      let [id] = permission.id.split(SitePermissions.PERM_KEY_DELIMITER);
-
-      if (id == "storage-access" || id == "3rdPartyStorage") {
-        // Storage access and cross-site cookie permissions are per embedding
-        // site and belong to the Content Blocking UI, not to this list.
-        continue;
-      }
-
-      if (permission.state == SitePermissions.PROMPT) {
-        // We don't display "ask" permissions in the site data panel.
-        continue;
-      }
-
-      list.appendChild(this.#createPermissionItem(id, permission));
+    for (const item of items) {
+      const permission =
+        item.originalIndex != null
+          ? rawPermissions[item.originalIndex]
+          : {
+              id: item.id,
+              state: item.state,
+              scope: item.scope,
+              ...(item.sharingState !== undefined
+                ? { sharingState: item.sharingState }
+                : {}),
+            };
+      list.appendChild(this.#createPermissionItem(item, permission));
     }
 
     section.hidden = !list.childElementCount;
@@ -646,25 +540,16 @@ export class nsZenSiteDataPanel {
 
   #getPermissionStateLabelId(permission) {
     const { SitePermissions } = this.window;
-    switch (permission.state) {
-      // There should only be these types being displayed in the panel.
-      case SitePermissions.ALLOW:
-        if (["site-protection", "developer-mode"].includes(permission.id)) {
-          return "zen-site-data-protections-enabled";
-        }
-        return "zen-site-data-setting-allow";
-      case SitePermissions.BLOCK:
-      case SitePermissions.AUTOPLAY_BLOCKED_ALL:
-        if (["site-protection", "developer-mode"].includes(permission.id)) {
-          return "zen-site-data-protections-disabled";
-        }
-        return "zen-site-data-setting-block";
-      default:
-        return null;
-    }
+    return zenRust("siteDataPermissionStateL10n", {
+      id: permission.id,
+      state: permission.state,
+      allow: SitePermissions.ALLOW,
+      block: SitePermissions.BLOCK,
+      autoplayBlockedAll: SitePermissions.AUTOPLAY_BLOCKED_ALL,
+    });
   }
 
-  #createPermissionItem(id, permission) {
+  #createPermissionItem(item, permission) {
     const { SitePermissions } = this.window;
 
     // Create a permission item for the site data panel.
@@ -677,10 +562,7 @@ export class nsZenSiteDataPanel {
     container.setAttribute("align", "center");
     container.setAttribute("role", "group");
 
-    container.setAttribute(
-      "state",
-      permission.state == SitePermissions.ALLOW ? "allow" : "block"
-    );
+    container.setAttribute("state", item.stateAttr);
 
     let img = this.document.createXULElement("toolbarbutton");
     img.classList.add(
@@ -688,8 +570,8 @@ export class nsZenSiteDataPanel {
       "zen-site-data-permission-icon"
     );
     img.setAttribute("closemenu", "none");
-    if (this.#iconMap[id]) {
-      img.classList.add(`zen-permission-${this.#iconMap[id]}-icon`);
+    if (item.iconClass) {
+      img.classList.add(item.iconClass);
     }
 
     let labelContainer = this.document.createXULElement("vbox");
@@ -717,10 +599,7 @@ export class nsZenSiteDataPanel {
       "class",
       "zen-permission-popup-permission-state-label"
     );
-    stateLabel.setAttribute(
-      "data-l10n-id",
-      this.#getPermissionStateLabelId(permission)
-    );
+    stateLabel.setAttribute("data-l10n-id", item.stateL10nId);
     labelContainer.appendChild(stateLabel);
 
     container.appendChild(img);

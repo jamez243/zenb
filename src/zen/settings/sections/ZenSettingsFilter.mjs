@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -49,10 +51,6 @@ export class ZenSettingsFilter {
     return document.documentElement.hasAttribute("data-filtering");
   }
 
-  get #words() {
-    return this.#input.value.toLowerCase().split(/\s+/).filter(Boolean);
-  }
-
   clear() {
     this.#input.value = "";
     document.documentElement.removeAttribute("data-filtering");
@@ -64,8 +62,9 @@ export class ZenSettingsFilter {
   }
 
   #onInput() {
-    const words = this.#words;
-    if (!words.length) {
+    const rawQuery = this.#input.value;
+    const result = this.#computeFilter(rawQuery);
+    if (!result.words.length) {
       if (this.isActive) {
         this.settings.showPane(this.settings.currentPane);
       }
@@ -83,8 +82,10 @@ export class ZenSettingsFilter {
         document.getElementById("zen-settings-title"),
         "zen-settings-window-filter-results"
       );
+      this.#applyFilter(this.#computeFilter(rawQuery));
+      return;
     }
-    this.#filter(words);
+    this.#applyFilter(result);
   }
 
   get #panes() {
@@ -93,66 +94,82 @@ export class ZenSettingsFilter {
     );
   }
 
-  #filter(words) {
-    let anyMatch = false;
-    for (const category of document.querySelectorAll(
-      ".zen-settings-category[data-pane]"
-    )) {
-      // eslint-disable-next-line no-shadow
+  #computeFilter(rawQuery) {
+    const categoryEls = [
+      ...document.querySelectorAll(".zen-settings-category[data-pane]"),
+    ];
+    const domEntries = categoryEls.map(category => {
       const name = category.dataset.pane;
       const pane = document.getElementById(`zen-settings-pane-${name}`);
       const label = category.textContent.trim();
-      const labelMatches = matches(label.toLowerCase(), words);
-      let paneMatches = false;
-      if (category.hidden || kUnfilteredPanes.has(name)) {
-        pane.hidden = true;
-      } else {
+      const groupSet = new Set(pane.querySelectorAll(".zen-settings-group"));
+      const groups = [...groupSet].map(group => {
+        const rows = [...group.querySelectorAll(".zen-settings-row")];
+        const heading = group.querySelector("h2");
+        return {
+          element: group,
+          rowElements: rows,
+          input: {
+            hiddenWithinPane: isHiddenWithin(group, pane),
+            headingText: heading ? textOf(heading) : null,
+            fullText: textOf(group),
+            rows: rows.map(row => ({
+              hiddenWithinGroup: isHiddenWithin(row, group),
+              text: textOf(row),
+            })),
+          },
+        };
+      });
+      const nonGroupChildren = [...pane.children].filter(
+        child =>
+          !groupSet.has(child) && !child.querySelector(".zen-settings-group")
+      );
+      return {
+        category,
+        pane,
+        label,
+        groups,
+        nonGroupChildren,
+        input: {
+          name,
+          label,
+          hidden: !!category.hidden,
+          groups: groups.map(g => g.input),
+          nonGroupChildCount: nonGroupChildren.length,
+        },
+      };
+    });
+    const output = zenRust("settingsFilterPanes", {
+      rawQuery,
+      categories: domEntries.map(e => e.input),
+    });
+    return { ...output, domEntries };
+  }
+
+  #applyFilter(result) {
+    result.domEntries.forEach((entry, index) => {
+      const catRes = result.categories[index];
+      const { category, pane, label, groups, nonGroupChildren } = entry;
+      if (!category.hidden && !kUnfilteredPanes.has(entry.input.name)) {
         pane.dataset.filterTitle = label;
-        paneMatches = this.#filterPane(pane, labelMatches ? [] : words);
-        pane.hidden = !paneMatches;
+        groups.forEach((group, groupIndex) => {
+          const groupRes = catRes.groups[groupIndex];
+          group.element.toggleAttribute(kMissAttribute, groupRes.miss);
+          group.rowElements.forEach((row, rowIndex) => {
+            row.toggleAttribute(kMissAttribute, groupRes.rowMiss[rowIndex]);
+          });
+        });
+        for (const child of nonGroupChildren) {
+          child.toggleAttribute(kMissAttribute, catRes.nonGroupChildrenMiss);
+        }
       }
-      category.toggleAttribute(kMissAttribute, !paneMatches && !labelMatches);
-      anyMatch ||= paneMatches;
-    }
-    document.getElementById("zen-settings-filter-empty").hidden = anyMatch;
+      pane.hidden = catRes.paneHidden;
+      category.toggleAttribute(kMissAttribute, catRes.categoryMiss);
+    });
+    document.getElementById("zen-settings-filter-empty").hidden =
+      result.anyMatch;
     document.getElementById("zen-settings-panes").scrollTop = 0;
   }
-
-  #filterPane(pane, words) {
-    const groups = new Set(pane.querySelectorAll(".zen-settings-group"));
-    let paneMatches = false;
-    for (const group of groups) {
-      const groupMatches =
-        !isHiddenWithin(group, pane) && this.#filterGroup(group, words);
-      group.toggleAttribute(kMissAttribute, !groupMatches);
-      paneMatches ||= groupMatches;
-    }
-    for (const child of pane.children) {
-      if (!groups.has(child) && !child.querySelector(".zen-settings-group")) {
-        child.toggleAttribute(kMissAttribute, !!words.length);
-      }
-    }
-    return paneMatches;
-  }
-
-  #filterGroup(group, words) {
-    const rows = [...group.querySelectorAll(".zen-settings-row")];
-    const heading = group.querySelector("h2");
-    const showAll =
-      !rows.length || (heading && matches(textOf(heading), words));
-    let groupMatches = showAll && matches(textOf(group), words);
-    for (const row of rows) {
-      const rowMatches =
-        !isHiddenWithin(row, group) && (showAll || matches(textOf(row), words));
-      row.toggleAttribute(kMissAttribute, !rowMatches);
-      groupMatches ||= rowMatches;
-    }
-    return groupMatches;
-  }
-}
-
-function matches(text, words) {
-  return words.every(word => text.includes(word));
 }
 
 function textOf(element) {

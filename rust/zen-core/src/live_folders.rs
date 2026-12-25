@@ -540,3 +540,182 @@ mod tests {
         assert_eq!(github_parse_issue_path("/owner/repo/discussions/5"), None);
     }
 }
+
+pub const DEFAULT_FETCH_INTERVAL_MS: u64 = 30 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileFetchResult {
+    pub outdated_tab_indices: Vec<usize>,
+    pub pruned_dismissed_ids: Vec<String>,
+    pub new_item_indices: Vec<usize>,
+}
+
+/// Reconciles fetched live-folder items with existing tabs and dismissed IDs
+/// (`ZenLiveFoldersManager.onLiveFolderFetch`).
+pub fn reconcile_fetch(
+    folder_id: &str,
+    fetched_item_ids: &[String],
+    existing_tab_item_ids: &[Option<String>],
+    dismissed_items: &[String],
+) -> ReconcileFetchResult {
+    let prefix = format!("{folder_id}:");
+    let composite_ids: Vec<String> = fetched_item_ids
+        .iter()
+        .map(|id| format!("{prefix}{id}"))
+        .collect();
+    let item_id_set: std::collections::BTreeSet<&str> =
+        composite_ids.iter().map(String::as_str).collect();
+    let dismissed_set: std::collections::BTreeSet<&str> =
+        dismissed_items.iter().map(String::as_str).collect();
+
+    let mut outdated_tab_indices = Vec::new();
+    let mut existing_item_ids = std::collections::BTreeSet::new();
+    for (idx, tab_item_id) in existing_tab_item_ids.iter().enumerate() {
+        let Some(item_id) = tab_item_id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !item_id_set.contains(item_id) {
+            outdated_tab_indices.push(idx);
+        } else {
+            existing_item_ids.insert(item_id);
+        }
+    }
+
+    // Only prune stale dismissals when the fetch returned at least one result,
+    // matching upstream's guard against transient empty failures.
+    let pruned_dismissed_ids = if !item_id_set.is_empty() {
+        dismissed_items
+            .iter()
+            .filter(|id| id.starts_with(&prefix) && !item_id_set.contains(id.as_str()))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let new_item_indices = composite_ids
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, composite)| {
+            (!existing_item_ids.contains(composite.as_str())
+                && !dismissed_set.contains(composite.as_str()))
+            .then_some(idx)
+        })
+        .collect();
+
+    ReconcileFetchResult {
+        outdated_tab_indices,
+        pruned_dismissed_ids,
+        new_item_indices,
+    }
+}
+
+/// Strips device-local bookkeeping fields from live folder state for sync
+/// (`ZenLiveFoldersManager.getSyncableFolderData`).
+pub fn syncable_folder_state(state: &Value) -> Value {
+    let mut out = state.clone();
+    if let Some(obj) = out.as_object_mut() {
+        obj.remove("lastFetched");
+        obj.remove("lastErrorId");
+    }
+    out
+}
+
+fn is_js_falsy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => true,
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f == 0.0 || f.is_nan()),
+        Some(Value::String(s)) => s.is_empty(),
+        _ => false,
+    }
+}
+
+/// Applies JS `||=` defaults to live folder state
+/// (`ZenLiveFoldersManager.#applyDefaultStateValues`).
+pub fn apply_default_state_values(state: &Value) -> Value {
+    let mut out = state.clone();
+    if let Some(obj) = out.as_object_mut() {
+        if is_js_falsy(obj.get("interval")) {
+            obj.insert(
+                "interval".to_owned(),
+                Value::from(DEFAULT_FETCH_INTERVAL_MS),
+            );
+        }
+        if is_js_falsy(obj.get("lastFetched")) {
+            obj.insert("lastFetched".to_owned(), Value::from(0));
+        }
+        if is_js_falsy(obj.get("options")) {
+            obj.insert("options".to_owned(), json!({}));
+        }
+    }
+    out
+}
+
+/// Filters dismissed item IDs by folder prefix (`ZenLiveFoldersManager.deleteFolder` / `saveState`).
+pub fn filter_dismissed_for_folder(
+    folder_id: &str,
+    dismissed_items: &[String],
+    keep_matching: bool,
+) -> Vec<String> {
+    let prefix = format!("{folder_id}:");
+    dismissed_items
+        .iter()
+        .filter(|id| id.starts_with(&prefix) == keep_matching)
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use super::*;
+
+    #[test]
+    fn reconciles_fetch_strips_sync_state_defaults_and_filters_dismissed() {
+        let fetched = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let existing = vec![None, Some("f1:a".to_owned()), Some("f1:old".to_owned())];
+        let dismissed = vec![
+            "f1:b".to_owned(),
+            "f1:stale".to_owned(),
+            "f2:other".to_owned(),
+        ];
+        let res = reconcile_fetch("f1", &fetched, &existing, &dismissed);
+        assert_eq!(res.outdated_tab_indices, vec![2]);
+        assert_eq!(res.pruned_dismissed_ids, vec!["f1:stale"]);
+        assert_eq!(res.new_item_indices, vec![2]);
+
+        let empty_res = reconcile_fetch("f1", &[], &existing, &dismissed);
+        assert_eq!(empty_res.outdated_tab_indices, vec![1, 2]);
+        assert!(empty_res.pruned_dismissed_ids.is_empty());
+        assert!(empty_res.new_item_indices.is_empty());
+
+        let syncable = syncable_folder_state(&json!({
+            "url": "https://feed.test",
+            "lastFetched": 123,
+            "lastErrorId": "err",
+            "interval": 60000
+        }));
+        assert_eq!(
+            syncable,
+            json!({ "url": "https://feed.test", "interval": 60000 })
+        );
+
+        let defaulted = apply_default_state_values(&json!({
+            "interval": 0,
+            "lastFetched": null,
+            "options": ""
+        }));
+        assert_eq!(defaulted["interval"], DEFAULT_FETCH_INTERVAL_MS);
+        assert_eq!(defaulted["lastFetched"], 0);
+        assert_eq!(defaulted["options"], json!({}));
+
+        assert_eq!(
+            filter_dismissed_for_folder("f1", &dismissed, false),
+            vec!["f2:other"]
+        );
+        assert_eq!(
+            filter_dismissed_for_folder("f1", &dismissed, true),
+            vec!["f1:b", "f1:stale"]
+        );
+    }
+}

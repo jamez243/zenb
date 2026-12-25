@@ -93,6 +93,7 @@ fn review_hint(path: &str) -> &'static str {
         " -> zen-core::mods"
     } else if path == "src/zen/live-folders/providers/RssLiveFolder.sys.mjs"
         || path == "src/zen/live-folders/providers/GithubLiveFolder.sys.mjs"
+        || path == "src/zen/live-folders/ZenLiveFoldersManager.sys.mjs"
     {
         " -> zen-core::live_folders"
     } else if path == "src/zen/sync/ZenSpacesSyncModel.sys.mjs"
@@ -105,6 +106,9 @@ fn review_hint(path: &str) -> &'static str {
         || path == "src/zen/urlbar/ZenUBResultsLearner.sys.mjs"
         || path == "src/zen/urlbar/ZenUBActionsProvider.sys.mjs"
         || path == "src/zen/urlbar/ZenUBSidebarProvider.sys.mjs"
+        || path == "src/zen/urlbar/ZenUBSpacesProvider.sys.mjs"
+        || path == "src/zen/urlbar/ZenUrlbarController.mjs"
+        || path == "src/zen/urlbar/ZenSiteDataPanel.sys.mjs"
     {
         " -> zen-core::urlbar"
     } else if path == "src/zen/kbs/ZenKeyboardShortcuts.sys.mjs" {
@@ -125,6 +129,20 @@ fn review_hint(path: &str) -> &'static str {
         || path == "src/zen/browser-toolbar/ZenPortraitCapture.sys.mjs"
     {
         " -> zen-core::toolbar"
+    } else if path == "src/zen/common/modules/ZenUIManager.mjs"
+        || path == "src/zen/glance/ZenGlanceManager.mjs"
+        || path == "src/zen/downloads/ZenDownloadAnimation.mjs"
+        || path == "src/zen/spaces/ZenSpacesSwipe.mjs"
+        || path == "src/zen/spaces/ZenSpaceAddSwipe.mjs"
+    {
+        " -> zen-core::motion"
+    } else if path == "src/zen/common/sys/ZenContainerFetch.sys.mjs" {
+        " -> zen-core::fetch"
+    } else if path == "src/zen/settings/sections/ZenSettingsShortcuts.mjs"
+        || path == "src/zen/settings/sections/ZenSettingsLinks.mjs"
+        || path == "src/zen/settings/sections/ZenSettingsFilter.mjs"
+    {
+        " -> zen-core::settings"
     } else if path.starts_with("configs/dumps/") || path == "scripts/update_service_dumps.py" {
         " -> zen-dumps"
     } else if path == "locales/supported-languages" || path == "scripts/update_mac_localizations.py"

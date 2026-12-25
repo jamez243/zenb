@@ -3,6 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import { nsZenProviderManager } from "resource:///modules/ZenProviderManager.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -19,7 +20,6 @@ ChromeUtils.defineLazyGetter(
   () => new Localization(["browser/zen-live-folders.ftl"])
 );
 
-const DEFAULT_FETCH_INTERVAL = 30 * 60 * 1000;
 const providers = [
   {
     path: "resource:///modules/zen/RssLiveFolder.sys.mjs",
@@ -201,9 +201,9 @@ class nsZenLiveFoldersManager extends nsZenProviderManager {
     if (!liveFolder) {
       return null;
     }
-    const state = { ...liveFolder.serialize().state };
-    delete state.lastFetched;
-    delete state.lastErrorId;
+    const state = zenRust("liveFolderSyncableState", {
+      state: liveFolder.serialize().state,
+    });
     return { type: liveFolder.constructor.type, state };
   }
 
@@ -378,13 +378,13 @@ class nsZenLiveFoldersManager extends nsZenProviderManager {
     liveFolder.stop();
     this.liveFolders.delete(id);
 
-    const prefix = `${id}:`;
-
     // Remove the dismissed items associated with the folder from the set
     this.dismissedItems = new Set(
-      Array.from(this.dismissedItems).filter(
-        itemId => !itemId.startsWith(prefix)
-      )
+      zenRust("liveFolderFilterDismissed", {
+        folderId: id,
+        dismissedItems: Array.from(this.dismissedItems),
+        keepMatching: false,
+      })
     );
 
     if (deleteFolder) {
@@ -417,46 +417,24 @@ class nsZenLiveFoldersManager extends nsZenProviderManager {
       return;
     }
 
-    // itemid -> id:itemid
-    const itemIds = new Set(
-      items.map(item => this.#makeCompositeId(liveFolder.id, item.id))
-    );
+    const tabs = Array.from(folder.tabs);
+    const plan = zenRust("liveFolderReconcileFetch", {
+      folderId: liveFolder.id,
+      fetchedItemIds: items.map(item => String(item.id)),
+      existingTabItemIds: tabs.map(
+        tab => tab.getAttribute("zen-live-folder-item-id") || null
+      ),
+      dismissedItems: Array.from(this.dismissedItems),
+    });
 
-    const outdatedTabs = [];
-    const existingItemIds = new Set();
-
-    for (const tab of folder.tabs) {
-      const itemId = tab.getAttribute("zen-live-folder-item-id");
-      if (!itemId) {
-        continue;
-      }
-
-      if (!itemIds.has(itemId)) {
-        outdatedTabs.push(tab);
-        continue;
-      }
-
-      existingItemIds.add(itemId);
-    }
-
+    const outdatedTabs = plan.outdatedTabIndices.map(index => tabs[index]);
     this.window.gBrowser.removeTabs(outdatedTabs, {
       skipSessionStore: true,
       animate: !folder.collapsed,
     });
 
-    // Remove the dismissed items that are no longer in the given list.
-    // Only do this when the fetch returned results — an empty list may
-    // indicate a transient failure (e.g. auth expired, HTML changed)
-    // and we must not wipe all dismissals in that case.
-    if (itemIds.size > 0) {
-      for (const dismissedItemId of this.dismissedItems) {
-        if (
-          dismissedItemId.startsWith(`${liveFolder.id}:`) &&
-          !itemIds.has(dismissedItemId)
-        ) {
-          this.dismissedItems.delete(dismissedItemId);
-        }
-      }
+    for (const dismissedItemId of plan.prunedDismissedIds) {
+      this.dismissedItems.delete(dismissedItemId);
     }
 
     let userContextId = 0;
@@ -468,14 +446,8 @@ class nsZenLiveFoldersManager extends nsZenProviderManager {
     }
 
     // Only add the items that are not already in the folder and was not dismissed by the user
-    const newItems = items
-      .filter(item => {
-        const compositeId = this.#makeCompositeId(liveFolder.id, item.id);
-        return (
-          !existingItemIds.has(compositeId) &&
-          !this.dismissedItems.has(compositeId)
-        );
-      })
+    const newItems = plan.newItemIndices
+      .map(index => items[index])
       .map(item => {
         try {
           const tab = this.window.gBrowser.addTrustedTab(item.url, {
@@ -538,11 +510,7 @@ class nsZenLiveFoldersManager extends nsZenProviderManager {
   // Helpers
   // -------
   #applyDefaultStateValues(state) {
-    state.interval ||= DEFAULT_FETCH_INTERVAL;
-    state.lastFetched ||= 0;
-    state.options ||= {};
-
-    return state;
+    return zenRust("liveFolderDefaultState", { state });
   }
 
   #applyLiveFolderError(liveFolder, errorId = null) {
@@ -592,10 +560,11 @@ class nsZenLiveFoldersManager extends nsZenProviderManager {
 
     let data = [];
     for (let [id, liveFolder] of this.liveFolders) {
-      const prefix = `${id}:`;
-      const dismissedItems = Array.from(this.dismissedItems).filter(itemId =>
-        itemId.startsWith(prefix)
-      );
+      const dismissedItems = zenRust("liveFolderFilterDismissed", {
+        folderId: id,
+        dismissedItems: Array.from(this.dismissedItems),
+        keepMatching: true,
+      });
 
       const folder = this.getFolderForLiveFolder(liveFolder);
       if (!folder) {

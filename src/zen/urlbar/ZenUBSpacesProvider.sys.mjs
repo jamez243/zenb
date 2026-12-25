@@ -10,12 +10,10 @@ import {
   actionViewTemplate,
   actionViewUpdate,
   makeActionResult,
-  scoreActionMatch,
 } from "resource:///modules/ZenUBActionsProvider.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
-
-const MAX_RESULTS = 3;
 
 ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
@@ -84,40 +82,32 @@ export class ZenUrlbarProviderSpaces extends UrlbarProvider {
     if (!isSpaceSearch) {
       entries.push(...this.#folderEntries(window));
     }
-    let matches = [];
-    for (const entry of entries) {
-      const score = scoreActionMatch(
-        entry.searchText ?? entry.extraPayload.prettyName,
-        query,
-        isPrefixed
-      );
-      if (score) {
-        matches.push({ entry, score });
-      }
-    }
-    matches.sort((a, b) => b.score - a.score);
-    if (!isPrefixed) {
-      matches = matches.slice(0, MAX_RESULTS);
-    }
+    const matches = zenRust("urlbarMatchSpacesAndFolders", {
+      query,
+      rawSearchString: queryContext.searchString,
+      isSpaceSearch,
+      isPrefixed,
+      entries: entries.map((entry, index) => ({
+        index,
+        label: entry.label,
+        searchText: entry.searchText ?? null,
+        prettyName: entry.extraPayload.prettyName,
+      })),
+    });
 
-    matches.forEach(({ entry }, index) => {
-      // eslint-disable-next-line no-nested-ternary
-      const resultQuery = isSpaceSearch
-        ? entry.extraPayload.prettyName
-        : isPrefixed
-          ? entry.label
-          : queryContext.searchString;
+    for (const match of matches) {
       addCallback(
         this,
-        makeActionResult(window, entry, {
-          query: resultQuery,
-          source: isSpaceSearch
-            ? UrlbarShared.RESULT_SOURCE.WORKSPACES
-            : UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS,
-          suggestedIndex: 1 + index,
+        makeActionResult(window, entries[match.index], {
+          query: match.resultQuery,
+          source:
+            match.sourceKind === "workspaces"
+              ? UrlbarShared.RESULT_SOURCE.WORKSPACES
+              : UrlbarShared.RESULT_SOURCE.ZEN_ACTIONS,
+          suggestedIndex: match.suggestedIndex,
         })
       );
-    });
+    }
   }
 
   #spaceEntries(window) {

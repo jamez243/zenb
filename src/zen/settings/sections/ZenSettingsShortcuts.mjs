@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -21,10 +23,6 @@ const kLittleWindowKey = "zen-new-little-window";
 const kGlobalShortcutsPref = "zen.keyboard.global-shortcuts.enabled";
 const kLittleWindowRoute = "little-window";
 const kMostRecentSpaceRoute = "most-recent-space";
-const kModifierSymbols = "⌃⌥⇧⌘";
-
-const kFaceReachPx = 5;
-const kFaceHalfReachDistancePx = 90;
 
 export class ZenSettingsShortcuts {
   #recording = null;
@@ -125,33 +123,37 @@ export class ZenSettingsShortcuts {
     );
     const row = this.#selectedShortcutRow;
     const win = this.#shortcutsWindow;
-    box.hidden =
-      !row ||
-      !win ||
-      !row.dataset.shortcut ||
-      row.hasAttribute("data-internal");
-    if (box.hidden) {
+    const hasRow = !!row;
+    const hasWindow = !!win;
+    const hasShortcut = !!row?.dataset.shortcut;
+    const isInternal = !!row?.hasAttribute("data-internal");
+    const id = hasRow ? row.dataset.id : null;
+    const state = zenRust("settingsConflictState", {
+      hasRow,
+      hasWindow,
+      hasShortcut,
+      isInternal,
+      conflictsEnabled: lazy.ZenKeyboardShortcuts.conflictsEnabled,
+      sitePermissionDenied:
+        Services.prefs.getIntPref(kSitePermissionPref, 0) == kDeny,
+      conflictLocked:
+        hasWindow && hasRow && hasShortcut && !isInternal
+          ? lazy.ZenKeyboardShortcuts.isConflictLocked(win, id)
+          : false,
+      currentConflict:
+        hasWindow && hasRow && hasShortcut && !isInternal
+          ? lazy.ZenKeyboardShortcuts.getConflict(id)
+          : null,
+    });
+    box.hidden = state.hidden;
+    if (state.hidden) {
       return;
     }
-    const { id } = row.dataset;
-    const enabled = lazy.ZenKeyboardShortcuts.conflictsEnabled;
-    const forced =
-      Services.prefs.getIntPref(kSitePermissionPref, 0) == kDeny ||
-      lazy.ZenKeyboardShortcuts.isConflictLocked(win, id);
-    if (forced) {
-      list.value = "zen";
-    } else if (!enabled) {
-      list.value = "website";
-    } else {
-      list.value = lazy.ZenKeyboardShortcuts.getConflict(id);
-    }
-    list.disabled = forced || !enabled;
-    const choice = list.value == "ask" ? "both" : list.value;
+    list.value = state.value;
+    list.disabled = state.disabled;
     document.l10n.setAttributes(
       document.getElementById("zen-settings-shortcuts-conflict-description"),
-      forced
-        ? "zen-settings-window-shortcuts-conflict-reserved-description"
-        : `zen-settings-window-shortcuts-conflict-${choice}-description`
+      state.descriptionL10nId
     );
   }
 
@@ -362,27 +364,32 @@ export class ZenSettingsShortcuts {
   }
 
   #filterShortcuts() {
-    const query = document
-      .getElementById("zen-settings-shortcuts-search")
-      .value.trim()
-      .toLowerCase();
-    let anyMatch = false;
-    for (const section of this.#shortcutsList.children) {
-      let sectionMatches = false;
-      for (const row of section.querySelectorAll(".zen-settings-shortcut")) {
-        const matches =
-          !query ||
-          row.dataset.label.toLowerCase().includes(query) ||
-          row.dataset.shortcut.toLowerCase().includes(query);
-        row.hidden = !matches;
-        sectionMatches ||= matches;
-      }
-      section.hidden = !sectionMatches;
-      anyMatch ||= sectionMatches;
-    }
-    if (this.#shortcutsList.children.length) {
+    const query = document.getElementById(
+      "zen-settings-shortcuts-search"
+    ).value;
+    const sectionEls = [...this.#shortcutsList.children];
+    const sectionRows = sectionEls.map(section => [
+      ...section.querySelectorAll(".zen-settings-shortcut"),
+    ]);
+    const result = zenRust("settingsFilterShortcuts", {
+      query,
+      sections: sectionRows.map(rows => ({
+        rows: rows.map(row => ({
+          label: row.dataset.label,
+          shortcut: row.dataset.shortcut,
+        })),
+      })),
+    });
+    sectionEls.forEach((section, sIdx) => {
+      const sectionRes = result.sections[sIdx];
+      sectionRows[sIdx].forEach((row, rIdx) => {
+        row.hidden = !sectionRes.rowVisible[rIdx];
+      });
+      section.hidden = !sectionRes.visible;
+    });
+    if (sectionEls.length) {
       this.#setShortcutsMessage(
-        anyMatch ? null : "zen-settings-window-shortcuts-no-results"
+        result.anyMatch ? null : "zen-settings-window-shortcuts-no-results"
       );
     }
   }
@@ -411,22 +418,7 @@ export class ZenSettingsShortcuts {
     if (!shortcut) {
       return [];
     }
-    if (shortcut.includes("+") && shortcut.length > 1) {
-      // The key itself may be "+", which leaves an empty last part.
-      const parts = shortcut.split("+");
-      if (parts.at(-1) == "") {
-        parts.splice(-2, 2, "+");
-      }
-      return parts.filter(part => part);
-    }
-    const keys = [];
-    let rest = shortcut;
-    while (rest.length > 1 && kModifierSymbols.includes(rest[0])) {
-      keys.push(rest[0]);
-      rest = rest.slice(1);
-    }
-    keys.push(rest);
-    return keys;
+    return zenRust("settingsShortcutKeys", { shortcut });
   }
 
   #followPointer(event) {
@@ -442,12 +434,12 @@ export class ZenSettingsShortcuts {
     if (!rect.width) {
       return;
     }
-    const dx = event.clientX - (rect.x + rect.width / 2);
-    const dy = event.clientY - (rect.y + rect.height / 2);
-    const lean = kFaceReachPx / (Math.hypot(dx, dy) + kFaceHalfReachDistancePx);
-    const snap = value =>
-      Math.round(value * window.devicePixelRatio) / window.devicePixelRatio;
-    face.style.translate = `${snap(dx * lean)}px ${snap(dy * lean)}px`;
+    const lean = zenRust("settingsPointerLean", {
+      dx: event.clientX - (rect.x + rect.width / 2),
+      dy: event.clientY - (rect.y + rect.height / 2),
+      dpr: window.devicePixelRatio,
+    });
+    face.style.translate = `${lean.x}px ${lean.y}px`;
   }
 
   #updateShortcutDetails() {

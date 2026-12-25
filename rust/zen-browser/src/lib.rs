@@ -704,6 +704,147 @@ enum Request {
         tokens: Vec<String>,
         max_results: usize,
     },
+    MotionSpringProgress {
+        duration_ms: f64,
+        bounce: f64,
+    },
+    MotionSpringVisualDuration {
+        duration_ms: f64,
+        bounce: f64,
+    },
+    MotionSoftenSettle {
+        progress: Vec<f64>,
+    },
+    MotionOpeningSpring {
+        duration_ms: f64,
+        bounce: f64,
+    },
+    MotionGlanceArcSequence(zen_core::motion::GlanceArcInput),
+    MotionDownloadArcSequence(zen_core::motion::DownloadArcInput),
+    MotionIsRectVisible {
+        top: f64,
+        left: f64,
+        bottom: f64,
+        right: f64,
+        viewport_width: f64,
+        viewport_height: f64,
+    },
+    MotionDownloadTabsOnRight {
+        popup_position: i32,
+        vertical_right_side: bool,
+    },
+    MotionPanelUiPosition {
+        in_sidebar_top_buttons: bool,
+        single_toolbar: bool,
+        tabs_on_right: bool,
+        #[serde(default)]
+        panel_id: Option<String>,
+    },
+    MotionEscapeXulText {
+        text: String,
+    },
+    MotionSwipeUpdate {
+        delta_raw: f64,
+        delta_multiplier: f64,
+        last_delta: f64,
+        strip_width: f64,
+    },
+    MotionSwipeDecideAction {
+        translate_x: f64,
+        allowed_library: bool,
+        allowed_add_space: bool,
+        library_on_right: bool,
+    },
+    MotionSwipeDirection {
+        is_direction_right: bool,
+        is_rtl: bool,
+        natural_scroll: bool,
+    },
+    MotionAddSwipeProgress {
+        gesture_amount: f64,
+        library_on_right: bool,
+        tabs_on_right: bool,
+        prev_progress: f64,
+    },
+    MotionAddSwipeVisuals {
+        value: f64,
+        tabs_on_right: bool,
+        prev_progress: f64,
+    },
+    FetchNormalizeEncodingLabel {
+        label: String,
+    },
+    FetchParseContentType {
+        content_type: String,
+    },
+    FetchSniffCharset {
+        bom: Vec<u8>,
+        head: String,
+        #[serde(default)]
+        header_charset: Option<String>,
+    },
+    SettingsShortcutKeys {
+        shortcut: String,
+    },
+    SettingsPointerLean {
+        dx: f64,
+        dy: f64,
+        dpr: f64,
+    },
+    SettingsConflictState(zen_core::settings::ConflictStateInput),
+    SettingsFilterShortcuts {
+        query: String,
+        sections: Vec<zen_core::settings::ShortcutSectionInput>,
+    },
+    SettingsTriggerDisplay {
+        value: String,
+        is_mac: bool,
+    },
+    SettingsFilterPanes {
+        raw_query: String,
+        categories: Vec<zen_core::settings::SettingsCategoryInput>,
+    },
+    UrlbarTrimDomain {
+        url: String,
+    },
+    UrlbarOpenLinkWhere(zen_core::urlbar::OpenLinkWhereInput),
+    UrlbarMatchesCloseToken {
+        #[serde(default)]
+        token_id: Option<f64>,
+        #[serde(default)]
+        event_close_seq: Option<f64>,
+    },
+    SiteDataCanCopyUrl {
+        #[serde(default)]
+        scheme: Option<String>,
+    },
+    SiteDataSecurityIdentity(zen_core::urlbar::SecurityIdentityInput),
+    SiteDataPermissionStateL10n {
+        id: String,
+        state: i32,
+        allow: i32,
+        block: i32,
+        autoplay_blocked_all: i32,
+    },
+    SiteDataBuildPermissions(Box<zen_core::urlbar::SiteDataPermissionsInput>),
+    UrlbarMatchSpacesAndFolders(zen_core::urlbar::SpacesProviderMatchInput),
+    LiveFolderReconcileFetch {
+        folder_id: String,
+        fetched_item_ids: Vec<String>,
+        existing_tab_item_ids: Vec<Option<String>>,
+        dismissed_items: Vec<String>,
+    },
+    LiveFolderSyncableState {
+        state: Value,
+    },
+    LiveFolderDefaultState {
+        state: Value,
+    },
+    LiveFolderFilterDismissed {
+        folder_id: String,
+        dismissed_items: Vec<String>,
+        keep_matching: bool,
+    },
 }
 
 fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'static str> {
@@ -1454,6 +1595,209 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
             current_page.as_deref(),
             &tokens,
             max_results
+        )),
+        Request::MotionSpringProgress {
+            duration_ms,
+            bounce,
+        } => json!(zen_core::motion::spring_progress(duration_ms, bounce)),
+        Request::MotionSpringVisualDuration {
+            duration_ms,
+            bounce,
+        } => json!(zen_core::motion::spring_visual_duration(
+            duration_ms,
+            bounce
+        )),
+        Request::MotionSoftenSettle { progress } => {
+            json!(zen_core::motion::soften_settle(&progress))
+        }
+        Request::MotionOpeningSpring {
+            duration_ms,
+            bounce,
+        } => json!(zen_core::motion::opening_spring(duration_ms, bounce)),
+        Request::MotionGlanceArcSequence(input) => {
+            json!(zen_core::motion::glance_arc_sequence(&input))
+        }
+        Request::MotionDownloadArcSequence(input) => {
+            json!(zen_core::motion::download_arc_sequence(&input))
+        }
+        Request::MotionIsRectVisible {
+            top,
+            left,
+            bottom,
+            right,
+            viewport_width,
+            viewport_height,
+        } => json!(zen_core::motion::is_rect_visible(
+            top,
+            left,
+            bottom,
+            right,
+            viewport_width,
+            viewport_height
+        )),
+        Request::MotionDownloadTabsOnRight {
+            popup_position,
+            vertical_right_side,
+        } => json!(zen_core::motion::download_tabs_on_right(
+            popup_position,
+            vertical_right_side
+        )),
+        Request::MotionPanelUiPosition {
+            in_sidebar_top_buttons,
+            single_toolbar,
+            tabs_on_right,
+            panel_id,
+        } => json!(zen_core::motion::panel_ui_position(
+            in_sidebar_top_buttons,
+            single_toolbar,
+            tabs_on_right,
+            panel_id.as_deref()
+        )),
+        Request::MotionEscapeXulText { text } => json!(zen_core::motion::escape_xul_text(&text)),
+        Request::MotionSwipeUpdate {
+            delta_raw,
+            delta_multiplier,
+            last_delta,
+            strip_width,
+        } => json!(zen_core::motion::swipe_update(
+            delta_raw,
+            delta_multiplier,
+            last_delta,
+            strip_width
+        )),
+        Request::MotionSwipeDecideAction {
+            translate_x,
+            allowed_library,
+            allowed_add_space,
+            library_on_right,
+        } => json!(zen_core::motion::swipe_decide_action(
+            translate_x,
+            allowed_library,
+            allowed_add_space,
+            library_on_right
+        )),
+        Request::MotionSwipeDirection {
+            is_direction_right,
+            is_rtl,
+            natural_scroll,
+        } => json!(zen_core::motion::swipe_direction(
+            is_direction_right,
+            is_rtl,
+            natural_scroll
+        )),
+        Request::MotionAddSwipeProgress {
+            gesture_amount,
+            library_on_right,
+            tabs_on_right,
+            prev_progress,
+        } => json!(zen_core::motion::add_swipe_progress(
+            gesture_amount,
+            library_on_right,
+            tabs_on_right,
+            prev_progress
+        )),
+        Request::MotionAddSwipeVisuals {
+            value,
+            tabs_on_right,
+            prev_progress,
+        } => json!(zen_core::motion::add_swipe_visuals(
+            value,
+            tabs_on_right,
+            prev_progress
+        )),
+        Request::FetchNormalizeEncodingLabel { label } => {
+            json!(zen_core::fetch::normalize_encoding_label(&label))
+        }
+        Request::FetchParseContentType { content_type } => {
+            json!(zen_core::fetch::parse_content_type(&content_type))
+        }
+        Request::FetchSniffCharset {
+            bom,
+            head,
+            header_charset,
+        } => json!(zen_core::fetch::sniff_charset(
+            &bom,
+            &head,
+            header_charset.as_deref()
+        )),
+        Request::SettingsShortcutKeys { shortcut } => {
+            json!(zen_core::settings::shortcut_keys(&shortcut))
+        }
+        Request::SettingsPointerLean { dx, dy, dpr } => {
+            json!(zen_core::settings::pointer_lean(dx, dy, dpr))
+        }
+        Request::SettingsConflictState(input) => {
+            json!(zen_core::settings::conflict_state(&input))
+        }
+        Request::SettingsFilterShortcuts { query, sections } => {
+            json!(zen_core::settings::filter_shortcuts(&query, &sections))
+        }
+        Request::SettingsTriggerDisplay { value, is_mac } => {
+            json!(zen_core::settings::trigger_display(&value, is_mac))
+        }
+        Request::SettingsFilterPanes {
+            raw_query,
+            categories,
+        } => json!(zen_core::settings::filter_panes(&raw_query, &categories)),
+        Request::UrlbarTrimDomain { url } => json!(zen_core::urlbar::trim_domain(&url)),
+        Request::UrlbarOpenLinkWhere(input) => json!(zen_core::urlbar::open_link_where(&input)),
+        Request::UrlbarMatchesCloseToken {
+            token_id,
+            event_close_seq,
+        } => json!(zen_core::urlbar::matches_close_token(
+            token_id,
+            event_close_seq
+        )),
+        Request::SiteDataCanCopyUrl { scheme } => {
+            json!(zen_core::urlbar::site_data_can_copy_url(scheme.as_deref()))
+        }
+        Request::SiteDataSecurityIdentity(input) => {
+            json!(zen_core::urlbar::site_data_security_identity(&input))
+        }
+        Request::SiteDataPermissionStateL10n {
+            id,
+            state,
+            allow,
+            block,
+            autoplay_blocked_all,
+        } => json!(zen_core::urlbar::site_data_permission_state_l10n(
+            &id,
+            state,
+            allow,
+            block,
+            autoplay_blocked_all
+        )),
+        Request::SiteDataBuildPermissions(input) => {
+            json!(zen_core::urlbar::site_data_build_permissions(&input))
+        }
+        Request::UrlbarMatchSpacesAndFolders(input) => {
+            json!(zen_core::urlbar::match_spaces_and_folders(&input))
+        }
+        Request::LiveFolderReconcileFetch {
+            folder_id,
+            fetched_item_ids,
+            existing_tab_item_ids,
+            dismissed_items,
+        } => json!(zen_core::live_folders::reconcile_fetch(
+            &folder_id,
+            &fetched_item_ids,
+            &existing_tab_item_ids,
+            &dismissed_items
+        )),
+        Request::LiveFolderSyncableState { state } => {
+            json!(zen_core::live_folders::syncable_folder_state(&state))
+        }
+        Request::LiveFolderDefaultState { state } => {
+            json!(zen_core::live_folders::apply_default_state_values(&state))
+        }
+        Request::LiveFolderFilterDismissed {
+            folder_id,
+            dismissed_items,
+            keep_matching,
+        } => json!(zen_core::live_folders::filter_dismissed_for_folder(
+            &folder_id,
+            &dismissed_items,
+            keep_matching
         )),
     })
 }

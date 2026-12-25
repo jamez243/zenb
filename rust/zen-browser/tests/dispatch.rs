@@ -1121,4 +1121,339 @@ fn dispatches_every_request_variant_and_reports_invalid_json() {
         }))["value"][0]["title"],
         "Invoice"
     );
+
+    // Wave 7: motion
+    assert_eq!(
+        call(json!({ "op": "motionSpringProgress", "durationMs": 0.0, "bounce": 0.2 }))["value"]["progress"],
+        json!([0.0, 1.0])
+    );
+    assert!(
+        call(json!({ "op": "motionSpringVisualDuration", "durationMs": 350.0, "bounce": 0.2 }))["value"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
+    assert_eq!(
+        call(json!({ "op": "motionSoftenSettle", "progress": [0.0, 0.5] }))["value"],
+        json!([0.0, 0.5])
+    );
+    assert!(
+        call(json!({ "op": "motionOpeningSpring", "durationMs": 350.0, "bounce": 0.2 }))["value"]["progress"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 13
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionGlanceArcSequence",
+            "clientX": 100.0,
+            "clientY": 80.0,
+            "width": 200.0,
+            "height": 40.0,
+            "refWidth": 1200.0,
+            "refHeight": 800.0,
+            "viewportHeight": 900.0,
+            "direction": "opening",
+            "openingDurationMs": 350.0,
+            "bounce": 0.2
+        }))["value"]["x"]
+            .as_array()
+            .unwrap()
+            .len(),
+        91
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionDownloadArcSequence",
+            "startX": 200.0,
+            "startY": 100.0,
+            "endX": 50.0,
+            "endY": 700.0,
+            "viewportHeight": 1000.0
+        }))["value"]["offset"]
+            .as_array()
+            .unwrap()
+            .len(),
+        61
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionIsRectVisible",
+            "top": 0.0,
+            "left": 0.0,
+            "bottom": 0.0,
+            "right": 0.0,
+            "viewportWidth": 1280.0,
+            "viewportHeight": 720.0
+        }))["value"],
+        false
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "motionDownloadTabsOnRight", "popupPosition": 1, "verticalRightSide": true })
+        )["value"],
+        false
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionPanelUiPosition",
+            "inSidebarTopButtons": true,
+            "singleToolbar": false,
+            "tabsOnRight": false,
+            "panelId": null
+        }))["value"],
+        "topleft topleft"
+    );
+    assert_eq!(
+        call(json!({ "op": "motionEscapeXulText", "text": "<a>&b>" }))["value"],
+        "&lt;a&gt;&amp;b&gt;"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionSwipeUpdate",
+            "deltaRaw": 10.0,
+            "deltaMultiplier": 1.0,
+            "lastDelta": 4.0,
+            "stripWidth": 0.0
+        }))["value"]["translateX"],
+        4.0
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionSwipeDecideAction",
+            "translateX": -5.0,
+            "allowedLibrary": true,
+            "allowedAddSpace": true,
+            "libraryOnRight": true
+        }))["value"],
+        "library"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionSwipeDirection",
+            "isDirectionRight": true,
+            "isRtl": false,
+            "naturalScroll": true
+        }))["value"],
+        -1
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionAddSwipeProgress",
+            "gestureAmount": 0.85,
+            "libraryOnRight": true,
+            "tabsOnRight": false,
+            "prevProgress": 0.9
+        }))["value"]["toggledReady"],
+        true
+    );
+    assert_eq!(
+        call(json!({
+            "op": "motionAddSwipeVisuals",
+            "value": 0.0,
+            "tabsOnRight": false,
+            "prevProgress": 1.1
+        }))["value"]["toggledReady"],
+        true
+    );
+
+    // Wave 7: fetch
+    assert_eq!(
+        call(json!({ "op": "fetchNormalizeEncodingLabel", "label": "latin1" }))["value"],
+        "windows-1252"
+    );
+    assert_eq!(
+        call(
+            json!({ "op": "fetchParseContentType", "contentType": "Text/HTML; charset=\"utf-8\"" })
+        )["value"],
+        json!({ "mimeType": "text/html", "charset": "utf-8" })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "fetchSniffCharset",
+            "bom": [0xfe, 0xff],
+            "head": "<meta charset=\"latin1\">",
+            "headerCharset": "shift_jis"
+        }))["value"],
+        "utf-16be"
+    );
+
+    // Wave 7: settings
+    assert_eq!(
+        call(json!({ "op": "settingsShortcutKeys", "shortcut": "⇧⌘N" }))["value"],
+        json!(["⇧", "⌘", "N"])
+    );
+    assert!(
+        call(json!({ "op": "settingsPointerLean", "dx": 100.0, "dy": -50.0, "dpr": 2.0 }))["value"]
+            ["x"]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
+    assert_eq!(
+        call(json!({
+            "op": "settingsConflictState",
+            "hasRow": true,
+            "hasWindow": true,
+            "hasShortcut": true,
+            "isInternal": false,
+            "conflictsEnabled": true,
+            "sitePermissionDenied": false,
+            "conflictLocked": false,
+            "currentConflict": "ask"
+        }))["value"]["descriptionL10nId"],
+        "zen-settings-window-shortcuts-conflict-both-description"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "settingsFilterShortcuts",
+            "query": "compact",
+            "sections": [{ "rows": [{ "label": "Compact Mode", "shortcut": "Ctrl+C" }] }]
+        }))["value"]["anyMatch"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "settingsTriggerDisplay", "value": "accel+shift", "isMac": true }))["value"],
+        "⇧⌘"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "settingsFilterPanes",
+            "rawQuery": "dark",
+            "categories": [{
+                "name": "appearance",
+                "label": "Appearance",
+                "hidden": false,
+                "nonGroupChildCount": 0,
+                "groups": [{
+                    "hiddenWithinPane": false,
+                    "headingText": "Theme",
+                    "fullText": "Theme Dark",
+                    "rows": [{ "hiddenWithinGroup": false, "text": "Dark mode" }]
+                }]
+            }]
+        }))["value"]["anyMatch"],
+        true
+    );
+
+    // Wave 7: urlbar & site-data
+    assert_eq!(
+        call(json!({ "op": "urlbarTrimDomain", "url": "https://www.zen-browser.app/a" }))["value"],
+        "zen-browser.app"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "urlbarOpenLinkWhere",
+            "url": "https://b.test/",
+            "currentUrl": "https://a.test/",
+            "urlHost": "b.test",
+            "currentHost": "a.test",
+            "openWhere": "current",
+            "isPinned": true,
+            "openPinnedInNewTab": true
+        }))["value"],
+        "tab"
+    );
+    assert_eq!(
+        call(json!({ "op": "urlbarMatchesCloseToken", "tokenId": 7, "eventCloseSeq": 7 }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({ "op": "siteDataCanCopyUrl", "scheme": "https" }))["value"],
+        true
+    );
+    assert_eq!(
+        call(json!({
+            "op": "siteDataSecurityIdentity",
+            "isSecureInternalUi": false,
+            "hasExtensionPolicy": false,
+            "uriHasHost": true,
+            "isSecureConnection": true,
+            "isCertUserOverridden": false,
+            "isCertErrorPage": false,
+            "isAboutHttpsOnlyErrorPage": false
+        }))["value"]["identity"],
+        "secure"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "siteDataPermissionStateL10n",
+            "id": "site-protection",
+            "state": 1,
+            "allow": 1,
+            "block": 2,
+            "autoplayBlockedAll": 5
+        }))["value"],
+        "zen-site-data-protections-enabled"
+    );
+    assert_eq!(
+        call(json!({
+            "op": "siteDataBuildPermissions",
+            "permissions": [],
+            "permKeyDelimiter": "^",
+            "allow": 1,
+            "block": 2,
+            "prompt": 3,
+            "autoplayBlockedAll": 5,
+            "scopeRequest": 1,
+            "scopePersistent": 2,
+            "sharing": { "geo": true },
+            "scheme": "https",
+            "hasProtectionException": false,
+            "developerModeVisible": false,
+            "developerModeAllowed": false
+        }))["value"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        call(json!({
+            "op": "urlbarMatchSpacesAndFolders",
+            "query": "",
+            "rawSearchString": "",
+            "isSpaceSearch": true,
+            "isPrefixed": true,
+            "entries": [{ "index": 0, "label": "Switch", "prettyName": "Work" }]
+        }))["value"][0]["sourceKind"],
+        "workspaces"
+    );
+
+    // Wave 7: live folders
+    assert_eq!(
+        call(json!({
+            "op": "liveFolderReconcileFetch",
+            "folderId": "f1",
+            "fetchedItemIds": ["a"],
+            "existingTabItemIds": ["f1:old"],
+            "dismissedItems": ["f1:stale"]
+        }))["value"],
+        json!({
+            "outdatedTabIndices": [0],
+            "prunedDismissedIds": ["f1:stale"],
+            "newItemIndices": [0]
+        })
+    );
+    assert_eq!(
+        call(json!({
+            "op": "liveFolderSyncableState",
+            "state": { "url": "https://feed.test", "lastFetched": 10, "lastErrorId": "e" }
+        }))["value"],
+        json!({ "url": "https://feed.test" })
+    );
+    assert_eq!(
+        call(json!({ "op": "liveFolderDefaultState", "state": {} }))["value"]["interval"],
+        1800000
+    );
+    assert_eq!(
+        call(json!({
+            "op": "liveFolderFilterDismissed",
+            "folderId": "f1",
+            "dismissedItems": ["f1:a", "f2:b"],
+            "keepMatching": false
+        }))["value"],
+        json!(["f2:b"])
+    );
 }

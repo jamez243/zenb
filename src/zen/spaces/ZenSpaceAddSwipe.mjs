@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
 const lazy = {};
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -24,42 +26,14 @@ export class ZenSpaceAddSwipe {
   static SUCCESS_THRESHOLD = 0.8;
   static SUCCESS_VELOCITY_CONTRIBUTION = 0;
 
-  static SPACES_TRANSLATION = -25;
+  #applyVisuals(result) {
+    this.#progressVal = result.progress;
+    this.#element.style.translate = `${result.translateXPct}% 0`;
+    this.#backgroundGradient.style.scale = `${result.entryProgress} 3`;
+    this.#backgroundGradient.style.opacity = `${result.entryProgress}`;
+    this.#progressArc.style.strokeDasharray = `${result.strokeDasharrayPct} 100`;
 
-  static ENTRY_TRAVEL = 55;
-  static ENTRY_PROGRESS = 0.75;
-
-  #easeInOut(x) {
-    x = Math.min(Math.max(x, 0), 1);
-    return -(Math.cos(Math.PI * x) - 1) / 2;
-  }
-
-  set #progress(value) {
-    if (!this.#element) {
-      return;
-    }
-
-    const isNowReady = this.#progressVal < 1 && value >= 1;
-    const isNowUnready = this.#progressVal >= 1 && value < 1;
-    this.#progressVal = value;
-
-    // The element and the gradient behind it come in together, and are both
-    // settled before the swipe is all the way there.
-    const entryProgress = Math.min(value / ZenSpaceAddSwipe.ENTRY_PROGRESS, 1);
-
-    const rightSide = this.#tabsOnRight;
-    const rightSideFactor = rightSide ? -1 : 1;
-    this.#element.style.translate = `${
-      (1 - entryProgress) * rightSideFactor * ZenSpaceAddSwipe.ENTRY_TRAVEL
-    }% 0`;
-
-    this.#backgroundGradient.style.scale = `${entryProgress} 3`;
-    this.#backgroundGradient.style.opacity = `${entryProgress}`;
-    this.#progressArc.style.strokeDasharray = `${
-      this.#easeInOut(value) * 100
-    } 100`;
-
-    if (isNowReady || isNowUnready) {
+    if (result.toggledReady) {
       this.#element.toggleAttribute("readytoadd");
       // eslint-disable-next-line mozilla/valid-services
       Services.zen.playHapticFeedback();
@@ -69,7 +43,20 @@ export class ZenSpaceAddSwipe {
     gZenWorkspaces._organizeWorkspaceStripLocations(
       currentWorkspace,
       true,
-      value * ZenSpaceAddSwipe.SPACES_TRANSLATION * rightSideFactor
+      result.stripTranslateX
+    );
+  }
+
+  set #progress(value) {
+    if (!this.#element) {
+      return;
+    }
+    this.#applyVisuals(
+      zenRust("motionAddSwipeVisuals", {
+        value,
+        tabsOnRight: this.#tabsOnRight,
+        prevProgress: this.#progressVal,
+      })
     );
   }
 
@@ -133,26 +120,6 @@ export class ZenSpaceAddSwipe {
   }
 
   /**
-   * Helper function to create an overshoot /
-   * rubber band effect for the swipe interaction.
-   *
-   * @param {number} offset - The amount that overshot
-   * @param {number} dimension - Reference scale
-   * @param {number} constant - Rubber constant
-   * @returns {number} The damped value
-   */
-  #rubberBand(offset, dimension, constant = 0.55) {
-    if (offset === 0 || dimension === 0) {
-      return 0;
-    }
-    return (
-      dimension *
-      (1 - Math.exp(-(Math.abs(offset) * constant) / dimension)) *
-      Math.sign(offset)
-    );
-  }
-
-  /**
    * Calculates the correct progress based on the
    * swipe's gesture amount and updates the
    * swipe progress with additional rubber banding.
@@ -160,34 +127,17 @@ export class ZenSpaceAddSwipe {
    * @param {number} gestureAmount - The swipe's gesture amount
    */
   swipeProgress(gestureAmount) {
-    const DAMPING_DIMENSION = 0.2;
-    const RUBBER_BAND_CONSTANT = 0.08;
-
-    const translation = !this.#libraryOnRight ? -gestureAmount : gestureAmount;
-    const deltaProgress = translation / ZenSpaceAddSwipe.SUCCESS_THRESHOLD;
-
-    let progressDamped;
-    if (deltaProgress < 0) {
-      progressDamped =
-        0 +
-        this.#rubberBand(
-          deltaProgress,
-          DAMPING_DIMENSION,
-          RUBBER_BAND_CONSTANT
-        );
-    } else if (deltaProgress > 1) {
-      progressDamped =
-        1 +
-        this.#rubberBand(
-          deltaProgress - 1,
-          DAMPING_DIMENSION,
-          RUBBER_BAND_CONSTANT
-        );
-    } else {
-      progressDamped = deltaProgress;
+    if (!this.#element) {
+      return;
     }
-
-    this.#progress = progressDamped;
+    this.#applyVisuals(
+      zenRust("motionAddSwipeProgress", {
+        gestureAmount,
+        libraryOnRight: this.#libraryOnRight,
+        tabsOnRight: this.#tabsOnRight,
+        prevProgress: this.#progressVal,
+      })
+    );
   }
 
   /**
