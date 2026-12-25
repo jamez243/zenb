@@ -95,13 +95,16 @@ fn review_hint(path: &str) -> &'static str {
         || path == "src/zen/live-folders/providers/GithubLiveFolder.sys.mjs"
     {
         " -> zen-core::live_folders"
-    } else if path == "src/zen/sync/ZenSpacesSyncModel.sys.mjs" {
+    } else if path == "src/zen/sync/ZenSpacesSyncModel.sys.mjs"
+        || path == "src/zen/sync/ZenSpacesSyncApplier.sys.mjs"
+    {
         " -> zen-core::sync"
     } else if path == "src/zen/spaces/ZenGradientGenerator.mjs" {
         " -> zen-core::gradient"
     } else if path == "src/zen/urlbar/ZenSiteSearch.sys.mjs"
         || path == "src/zen/urlbar/ZenUBResultsLearner.sys.mjs"
         || path == "src/zen/urlbar/ZenUBActionsProvider.sys.mjs"
+        || path == "src/zen/urlbar/ZenUBSidebarProvider.sys.mjs"
     {
         " -> zen-core::urlbar"
     } else if path == "src/zen/kbs/ZenKeyboardShortcuts.sys.mjs" {
@@ -114,6 +117,14 @@ fn review_hint(path: &str) -> &'static str {
         " -> zen-core::library"
     } else if path == "src/zen/little-window/ZenLittleWindow.sys.mjs" {
         " -> zen-core::little_window"
+    } else if path == "src/zen/sessionstore/ZenSessionManager.sys.mjs" {
+        " -> zen-core::session"
+    } else if path == "src/zen/media/ZenMediaController.sys.mjs" {
+        " -> zen-core::media"
+    } else if path == "src/zen/browser-toolbar/ZenBrowserToolbar.sys.mjs"
+        || path == "src/zen/browser-toolbar/ZenPortraitCapture.sys.mjs"
+    {
+        " -> zen-core::toolbar"
     } else if path.starts_with("configs/dumps/") || path == "scripts/update_service_dumps.py" {
         " -> zen-dumps"
     } else if path == "locales/supported-languages" || path == "scripts/update_mac_localizations.py"

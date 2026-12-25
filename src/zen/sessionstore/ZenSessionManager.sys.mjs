@@ -4,6 +4,21 @@
 
 import { JSONFile } from "resource://gre/modules/JSONFile.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
+
+function windowFlags(win) {
+  return {
+    isPrivate: !!win.isPrivate,
+    isPopup: !!win.isPopup,
+    isTaskbarTab: !!win.isTaskbarTab,
+    isZenUnsynced: !!win.isZenUnsynced,
+    spacesLen: win.spaces?.length ?? 0,
+  };
+}
+
+function isNormalWindow(win) {
+  return zenRust("sessionIsNormalWindow", { flags: windowFlags(win) });
+}
 
 const lazy = {};
 
@@ -49,9 +64,6 @@ const SHOULD_BACKUP_FILE = Services.prefs.getBoolPref(
 const FILE_NAME = "zen-sessions.jsonlz4";
 
 const LAST_BUILD_ID_PREF = "zen.session-store.last-build-id";
-
-// 'browser.startup.page' preference value to resume the previous session.
-const BROWSER_STARTUP_RESUME_SESSION = 3;
 
 // The amount of time (in milliseconds) to wait for our backup regeneration
 // debouncer to kick off a regeneration.
@@ -136,22 +148,24 @@ export class nsZenSessionManager {
   }
 
   async #getBackupRecoveryOrder() {
-    let backupFiles = [
-      PathUtils.join(this.#backupFolderPath, "clean.jsonlz4"),
-      PathUtils.join(this.#backupFolderPath, "recovery.baklz4"),
-    ];
-    let prefix = PathUtils.join(this.#backupFolderPath, "zen-sessions-");
+    const cleanPath = PathUtils.join(this.#backupFolderPath, "clean.jsonlz4");
+    const recoveryPath = PathUtils.join(
+      this.#backupFolderPath,
+      "recovery.baklz4"
+    );
+    const prefix = PathUtils.join(this.#backupFolderPath, "zen-sessions-");
+    let files = [];
     try {
-      let files = await IOUtils.getChildren(this.#backupFolderPath);
-      files = files
-        .filter(file => file.startsWith(prefix))
-        .sort()
-        .reverse();
-      backupFiles.push(...files);
+      files = await IOUtils.getChildren(this.#backupFolderPath);
     } catch {
       /* ignore errors reading backup folder */
     }
-    return backupFiles;
+    return zenRust("sessionBackupRecoveryOrder", {
+      cleanPath,
+      recoveryPath,
+      prefix,
+      children: files,
+    });
   }
 
   /**
@@ -318,8 +332,14 @@ export class nsZenSessionManager {
   get #shouldRestoreOnlyPinned() {
     let buildId = Services.appinfo.platformBuildID;
     let lastBuildId = Services.prefs.getStringPref(LAST_BUILD_ID_PREF, "");
-    let buildIdChanged = buildId !== lastBuildId;
-    if (buildIdChanged) {
+    const decision = zenRust("sessionShouldRestoreOnlyPinned", {
+      buildId,
+      lastBuildId,
+      startupPage: Services.prefs.getIntPref("browser.startup.page", 1),
+      permanentPrivateBrowsing:
+        !!lazy.PrivateBrowsingUtils.permanentPrivateBrowsing,
+    });
+    if (decision.buildIdChanged) {
       // If the build ID has changed since the last session, it means the user has updated the app,
       // so we should not remove the unpinned tabs as they might want to keep them after the update.
       this.log(
@@ -332,11 +352,7 @@ export class nsZenSessionManager {
       Services.prefs.setStringPref(LAST_BUILD_ID_PREF, buildId);
       return false;
     }
-    return (
-      Services.prefs.getIntPref("browser.startup.page", 1) !==
-        BROWSER_STARTUP_RESUME_SESSION ||
-      lazy.PrivateBrowsingUtils.permanentPrivateBrowsing
-    );
+    return decision.restoreOnlyPinned;
   }
 
   get #shouldRestoreFromCrash() {
@@ -393,12 +409,8 @@ export class nsZenSessionManager {
     // to make sure that the sidebar object is properly initialized.
     // This would happen on first run after having a single private window
     // open when quitting the app, for example.
-    let normalWindowsExist = initialState?.windows?.some(
-      win =>
-        !win.isPrivate &&
-        !win.isPopup &&
-        !win.isTaskbarTab &&
-        !win.isZenUnsynced
+    let normalWindowsExist = initialState?.windows?.some(win =>
+      isNormalWindow(win)
     );
     if (!initialState?.windows?.length || !normalWindowsExist) {
       this.log("No windows found in initial state, creating an empty one");
@@ -447,12 +459,7 @@ export class nsZenSessionManager {
       );
       for (let i = 0; i < initialState.windows.length; i++) {
         let winData = initialState.windows[i];
-        if (
-          winData.isZenUnsynced ||
-          winData.isPrivate ||
-          winData.isPopup ||
-          winData.isTaskbarTab
-        ) {
+        if (!isNormalWindow(winData)) {
           continue;
         }
         this.#restoreWindowData(winData);
@@ -516,16 +523,16 @@ export class nsZenSessionManager {
     // initial state, for example if the user had 'restore previous
     // session' disabled before migration. In that case, we try
     // to restore the last closed normal window.
-    if (!initialState?.windows?.length) {
-      let normalClosedWindow = initialState?._closedWindows?.find(
-        win => !win.isPopup && !win.isTaskbarTab && !win.isPrivate
-      );
-      if (normalClosedWindow) {
-        initialState.windows = [Cu.cloneInto(normalClosedWindow, {})];
-        this.log("Restoring tabs from last closed normal window");
-      }
-    }
-    if (!initialState?.windows?.length) {
+    const fallback = zenRust("sessionSelectMigrationWindowFallback", {
+      hasWindows: !!initialState?.windows?.length,
+      closedWindows: (initialState?._closedWindows || []).map(windowFlags),
+    });
+    if (fallback.action === "useClosedWindow") {
+      initialState.windows = [
+        Cu.cloneInto(initialState._closedWindows[fallback.index], {}),
+      ];
+      this.log("Restoring tabs from last closed normal window");
+    } else if (fallback.action === "createEmpty") {
       initialState ||= {};
       initialState.windows = [
         {
@@ -533,23 +540,31 @@ export class nsZenSessionManager {
         },
       ];
     }
+    const pins = (this._migrationData?.pins || []).map(pin => ({
+      uuid: pin.uuid ?? null,
+      title: pin.title ?? null,
+      editedTitle: !!pin.editedTitle,
+    }));
     for (const winData of initialState?.windows || []) {
       winData.spaces =
         (winData.spaces?.length
           ? winData.spaces
           : this._migrationData?.spaces) || [];
       if (winData.tabs) {
-        for (const tabData of winData.tabs) {
-          let storeId = tabData.zenSyncId || tabData.zenPinnedId;
-          const pinData = this._migrationData?.pins?.find(
-            pin => pin.uuid === storeId
-          );
+        const actions = zenRust("sessionMigratePinLabels", {
+          pins,
+          storeIds: winData.tabs.map(
+            tabData => tabData.zenSyncId || tabData.zenPinnedId || null
+          ),
+        });
+        for (let i = 0; i < winData.tabs.length; i++) {
+          const action = actions[i];
           // We need to migrate the static label from the pin data as this information
           // was not stored in the session file before.
-          if (pinData) {
-            tabData.zenStaticLabel = pinData.editedTitle
-              ? pinData.title
-              : undefined;
+          if (action.action === "set") {
+            winData.tabs[i].zenStaticLabel = action.title;
+          } else if (action.action === "clear") {
+            winData.tabs[i].zenStaticLabel = undefined;
           }
         }
       }
@@ -583,13 +598,9 @@ export class nsZenSessionManager {
    * @returns {boolean} True if the window is saveable, false otherwise.
    */
   #isWindowSaveable(aWinData) {
-    return (
-      !aWinData.isPopup &&
-      !aWinData.isTaskbarTab &&
-      !aWinData.isZenUnsynced &&
-      // Still starting up or already tearing down.
-      !!aWinData.spaces?.length
-    );
+    return zenRust("sessionIsWindowSaveable", {
+      flags: windowFlags(aWinData),
+    });
   }
 
   /**
@@ -686,14 +697,13 @@ export class nsZenSessionManager {
       // one backup per day for older days.
       // Use the local date, since the hour below is local too. Otherwise the
       // file names don't sort in the order the backups were made.
-      const pad = n => String(n).padStart(2, "0");
-      const year = today.getFullYear();
-      const month = pad(today.getMonth() + 1);
-      let dateToUse = `${year}-${month}-${pad(today.getDate())}`; // YYYY-MM-DD
-      const hourSpan = Math.min(Math.max(1, lazy.gBackupHourSpan), 24);
-      const backupHour = Math.floor(today.getHours() / hourSpan) * hourSpan;
-      dateToUse += `-${String(backupHour).padStart(2, "0")}`;
-      const todayFileName = `zen-sessions-${dateToUse}.jsonlz4`;
+      const todayFileName = zenRust("sessionBackupFilename", {
+        year: today.getFullYear(),
+        month: today.getMonth() + 1,
+        day: today.getDate(),
+        hour: today.getHours(),
+        hourSpan: lazy.gBackupHourSpan,
+      });
       const todayFilePath = PathUtils.join(backupFolder, todayFileName);
       const sessionFilePath = this.#file.path;
       this.log(`Backing up session file to ${todayFileName}`);
@@ -705,10 +715,14 @@ export class nsZenSessionManager {
       // if needed.
       let prefix = PathUtils.join(backupFolder, "zen-sessions-");
       let files = await IOUtils.getChildren(backupFolder);
-      files = files.filter(file => file.startsWith(prefix)).sort();
-      for (let i = 0; i < files.length - lazy.gMaxSessionBackups; i++) {
-        this.log(`Deleting old backup file ${files[i]}`);
-        await IOUtils.remove(files[i]);
+      const toDelete = zenRust("sessionBackupsToDelete", {
+        prefix,
+        children: files,
+        maxBackups: lazy.gMaxSessionBackups,
+      });
+      for (const file of toDelete) {
+        this.log(`Deleting old backup file ${file}`);
+        await IOUtils.remove(file);
       }
     } catch (e) {
       console.error(
@@ -757,78 +771,42 @@ export class nsZenSessionManager {
     this.#sidebar = sidebarData;
   }
 
-  /**
-   * Determines whether a tab should be collected based on its data.
-   *
-   * @param {object} tabData - The tab data object to evaluate.
-   * @returns {boolean} True if the tab should be collected, false otherwise.
-   */
-  #shouldCollectTab(tabData) {
-    if (!tabData || (tabData.zenIsEmpty && !tabData.groupId)) {
-      return false;
-    }
-    // See gh-12152.
-    return !!tabData.zenSyncId || !this.#isBlankTabData(tabData);
-  }
-
-  /**
-   * Whether a tab's data holds nothing.
-   *
-   * @param {object} aTabData - A tab's collected data
-   * @returns {boolean} Whether it is one of those stand-ins
-   */
-  #isBlankTabData(aTabData) {
-    const entries = aTabData.entries || [];
-    return (
-      !entries.length ||
-      (entries.length === 1 &&
-        (() => {
-          const entryUrl = entries[0].url;
-          const aTabState = aTabData;
-          return (
-            entryUrl == "about:blank" ||
-            (entryUrl == "about:home" && !aTabState.splitViewId) ||
-            (entryUrl == "about:newtab" && !aTabState.splitViewId) ||
-            entryUrl == "about:privatebrowsing"
-          );
-        })())
-    );
-  }
-
-  /**
-   * Decides which of a tab's two copies to keep for the session.
-   *
-   * @param {object} aCandidate - The copy just come across
-   * @param {object} aKept - The copy held so far
-   * @returns {boolean} Whether the candidate should take its place
-   */
-  #isBetterTabData(aCandidate, aKept) {
-    // See gh-14004.
-    const candidateIsBlank = this.#isBlankTabData(aCandidate);
-    if (candidateIsBlank !== this.#isBlankTabData(aKept)) {
-      return !candidateIsBlank;
-    }
-    return !!aCandidate._zenIsActiveTab;
-  }
-
   #collectUsedTabsFromWindows(aStateWindows) {
-    const tabIdRelationMap = new Map();
-    for (const window of aStateWindows) {
-      // Only accept the tabs with `_zenIsActiveTab` set to true from
-      // every window. We do this to avoid collecting tabs with invalid
-      // state when multiple windows are open. Note that if we a tab without
-      // this flag set in any other window, we just add it anyway.
-      for (const tabData of window.tabs || []) {
-        if (!this.#shouldCollectTab(tabData)) {
+    const summaries = [];
+    for (let winIdx = 0; winIdx < aStateWindows.length; winIdx++) {
+      const tabs = aStateWindows[winIdx].tabs || [];
+      for (let tabIdx = 0; tabIdx < tabs.length; tabIdx++) {
+        const tabData = tabs[tabIdx];
+        if (!tabData) {
           continue;
         }
-        const kept = tabIdRelationMap.get(tabData.zenSyncId);
-        if (!kept || this.#isBetterTabData(tabData, kept)) {
-          tabIdRelationMap.set(tabData.zenSyncId, tabData);
-        }
+        const entries = tabData.entries || [];
+        const syncId = tabData.zenSyncId;
+        const syncIdKind =
+          syncId === undefined
+            ? "undefined"
+            : syncId === null
+              ? "null"
+              : "string";
+        summaries.push({
+          winIdx,
+          tabIdx,
+          syncIdKind,
+          syncId: syncIdKind === "string" ? String(syncId) : null,
+          zenIsEmpty: !!tabData.zenIsEmpty,
+          hasGroupId: !!tabData.groupId,
+          hasSplitViewId: !!tabData.splitViewId,
+          isActiveTab: !!tabData._zenIsActiveTab,
+          entriesLen: entries.length,
+          firstEntryUrl:
+            entries.length === 1 && typeof entries[0]?.url === "string"
+              ? entries[0].url
+              : null,
+        });
       }
     }
-    return Array.from(tabIdRelationMap.values());
+    const coords = zenRust("sessionCollectUsedTabs", { tabs: summaries });
+    return coords.map(([winIdx, tabIdx]) => aStateWindows[winIdx].tabs[tabIdx]);
   }
 
   /**
@@ -926,14 +904,7 @@ export class nsZenSessionManager {
     const currentWindowId = SessionStoreInternal.getWindowId(aWindow);
     for (const winKey of Object.keys(SessionStoreInternal._windows)) {
       const winData = SessionStoreInternal._windows[winKey];
-      if (
-        winData &&
-        winKey !== currentWindowId &&
-        !winData.isPrivate &&
-        !winData.isPopup &&
-        !winData.isTaskbarTab &&
-        !winData.isZenUnsynced
-      ) {
+      if (winData && winKey !== currentWindowId && isNormalWindow(winData)) {
         windows.push(winData);
       }
     }

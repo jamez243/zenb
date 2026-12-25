@@ -3,6 +3,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import { ZenUIComponent } from "resource:///modules/zen/ui/ZenUIComponent.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 import { PictureInPicture } from "moz-src:///toolkit/components/pictureinpicture/PictureInPicture.sys.mjs";
 
@@ -13,9 +14,6 @@ XPCOMUtils.defineLazyPreferenceGetter(
   "media.videocontrols.picture-in-picture.respect-disablePictureInPicture",
   true
 );
-
-const MAX_STACKED_CARDS = 3;
-const MAX_PEEK_LEVELS = 2;
 
 /**
  * A single card in the sidebar media stack.
@@ -85,12 +83,12 @@ class ZenMediaCard {
     if (this.isSharing) {
       return true;
     }
-    if (this.controller.isBeingUsedInPIPModeOrFullscreen) {
-      return false;
-    }
-    return (
-      this.window.gBrowser.selectedBrowser.browserId !== this.browser.browserId
-    );
+    return zenRust("mediaCardVisible", {
+      isSharing: false,
+      isPipOrFullscreen: !!this.controller.isBeingUsedInPIPModeOrFullscreen,
+      selectedBrowserId: this.window.gBrowser.selectedBrowser.browserId,
+      cardBrowserId: this.browser.browserId,
+    });
   }
 
   #initListeners() {
@@ -256,30 +254,37 @@ class ZenMediaCard {
       this.#updateInterval = null;
     }
 
-    if (this.duration >= 900_000) {
+    const snapshot = zenRust("mediaPositionSnapshot", {
+      position: Number.isFinite(this.position) ? this.position : null,
+      duration: Number.isFinite(this.duration) ? this.duration : null,
+      durationInfinite: !Number.isFinite(this.duration) && this.duration > 0,
+    });
+    if (snapshot.hidden) {
       this.element.setAttribute("media-position-hidden", "true");
       return;
     }
     this.element.removeAttribute("media-position-hidden");
 
-    if (!this.duration) {
+    if (!snapshot.hasDuration) {
       return;
     }
 
-    this.currentTimeEl.textContent = this.formatSecondsToTime(this.position);
-    this.durationEl.textContent = this.formatSecondsToTime(this.duration);
-    this.progressBar.value = (this.position / this.duration) * 100;
+    this.currentTimeEl.textContent = snapshot.currentTime;
+    this.durationEl.textContent = snapshot.durationTime;
+    this.progressBar.value = snapshot.progress;
 
     this.#updateInterval = this.window.setInterval(() => {
       if (this.controller?.isPlaying) {
-        this.position += 1 * this.playbackRate;
-        if (this.position > this.duration) {
-          this.position = this.duration;
-        }
-        this.currentTimeEl.textContent = this.formatSecondsToTime(
-          this.position
-        );
-        this.progressBar.value = (this.position / this.duration) * 100;
+        const tick = zenRust("mediaAdvancePosition", {
+          position: Number.isFinite(this.position) ? this.position : 0,
+          duration: this.duration,
+          playbackRate: Number.isFinite(this.playbackRate)
+            ? this.playbackRate
+            : 1,
+        });
+        this.position = tick.position;
+        this.currentTimeEl.textContent = tick.currentTime;
+        this.progressBar.value = tick.progress;
       } else {
         this.window.clearInterval(this.#updateInterval);
         this.#updateInterval = null;
@@ -288,20 +293,12 @@ class ZenMediaCard {
   }
 
   formatSecondsToTime(seconds) {
-    if (!seconds || isNaN(seconds)) {
-      return "0:00";
-    }
-
-    const totalSeconds = Math.max(0, Math.ceil(seconds));
-    const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60).toString();
-    const secs = (totalSeconds % 60).toString();
-
-    if (hours > 0) {
-      return `${hours}:${minutes.padStart(2, "0")}:${secs.padStart(2, "0")}`;
-    }
-
-    return `${minutes}:${secs.padStart(2, "0")}`;
+    return zenRust("mediaFormatTime", {
+      seconds:
+        typeof seconds === "number" && Number.isFinite(seconds)
+          ? seconds
+          : null,
+    });
   }
 
   updateMuteState() {
@@ -316,9 +313,12 @@ class ZenMediaCard {
 
     const { totalPipCount, totalPipDisabled } =
       PictureInPicture.getEligiblePipVideoCount(this.browser);
-    const canPip =
-      totalPipCount === 1 ||
-      (totalPipDisabled > 0 && lazy.RESPECT_PIP_DISABLED);
+    const canPip = zenRust("mediaCanPip", {
+      isSharing: false,
+      totalPipCount,
+      totalPipDisabled,
+      respectPipDisabled: !!lazy.RESPECT_PIP_DISABLED,
+    });
 
     this.element.toggleAttribute("can-pip", canPip);
   }
@@ -364,14 +364,20 @@ class ZenMediaCard {
 
   onSeekDrag(event) {
     this.controller?.pause("user");
-    const newTime = (event.target.value / 100) * this.duration;
-    this.currentTimeEl.textContent = this.formatSecondsToTime(newTime);
+    const { formatted } = zenRust("mediaSeekPosition", {
+      percent: Number(event.target.value) || 0,
+      duration: Number.isFinite(this.duration) ? this.duration : 0,
+    });
+    this.currentTimeEl.textContent = formatted;
   }
 
   onSeekComplete(event) {
-    const newPosition = (event.target.value / 100) * this.duration;
+    const { position } = zenRust("mediaSeekPosition", {
+      percent: Number(event.target.value) || 0,
+      duration: Number.isFinite(this.duration) ? this.duration : 0,
+    });
     if (this.controller?.supportedKeys.includes("seekto")) {
-      this.controller.seekTo(newPosition);
+      this.controller.seekTo(position);
       this.controller.play();
     }
   }
@@ -708,18 +714,20 @@ export class ZenMediaController extends ZenUIComponent {
       card => !card.element.hidden
     );
 
+    const layout = zenRust("mediaStackLayout", {
+      visibleCount: visibleCards.length,
+    });
+
     // Re-slot the indices without transitions first: the index transform
     // only compensates the flex-order shift, so a reindexed card keeps
     // its visual position through this step.
     visibleCards.forEach((card, index) => {
-      card.element.toggleAttribute(
-        "stack-overflow",
-        index >= MAX_STACKED_CARDS
-      );
-      card.element.toggleAttribute("stacked-behind", index > 0);
+      const slot = layout.cards[index];
+      card.element.toggleAttribute("stack-overflow", slot.stackOverflow);
+      card.element.toggleAttribute("stacked-behind", slot.stackedBehind);
       card.element.setAttribute("zen-reindexing", "true");
-      card.element.style.setProperty("--zen-media-card-index", index);
-      card.element.style.zIndex = 100 - index;
+      card.element.style.setProperty("--zen-media-card-index", slot.index);
+      card.element.style.zIndex = slot.zIndex;
     });
 
     // Flush styles so the re-slotting lands instantly...
@@ -731,14 +739,13 @@ export class ZenMediaController extends ZenUIComponent {
       card.element.removeAttribute("zen-reindexing");
       card.element.style.setProperty(
         "--zen-media-card-peek-level",
-        Math.min(index, MAX_PEEK_LEVELS)
+        layout.cards[index].peekLevel
       );
     });
 
-    const stackedCount = Math.min(visibleCards.length, MAX_STACKED_CARDS);
     this.mediaControlBar.style.setProperty(
       "--zen-media-stack-behind",
-      Math.max(Math.min(stackedCount - 1, MAX_PEEK_LEVELS), 0)
+      layout.stackBehind
     );
 
     this.window.gZenUIManager.updateTabsToolbar();

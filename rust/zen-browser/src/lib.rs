@@ -524,6 +524,186 @@ enum Request {
         #[serde(default)]
         position: Option<LittleWindowPosition>,
     },
+    SessionBackupRecoveryOrder {
+        clean_path: String,
+        recovery_path: String,
+        prefix: String,
+        children: Vec<String>,
+    },
+    SessionBackupFilename {
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        hour_span: i64,
+    },
+    SessionBackupsToDelete {
+        prefix: String,
+        children: Vec<String>,
+        max_backups: i64,
+    },
+    SessionIsWindowSaveable {
+        flags: zen_core::session::WindowFlags,
+    },
+    SessionIsNormalWindow {
+        flags: zen_core::session::WindowFlags,
+    },
+    SessionShouldRestoreOnlyPinned {
+        build_id: String,
+        last_build_id: String,
+        startup_page: i32,
+        permanent_private_browsing: bool,
+    },
+    SessionCollectUsedTabs {
+        tabs: Vec<zen_core::session::SessionTabSummary>,
+    },
+    SessionSelectMigrationWindowFallback {
+        has_windows: bool,
+        closed_windows: Vec<zen_core::session::WindowFlags>,
+    },
+    SessionMigratePinLabels {
+        pins: Vec<zen_core::session::MigrationPin>,
+        store_ids: Vec<Option<String>>,
+    },
+    MediaFormatTime {
+        #[serde(default)]
+        seconds: Option<f64>,
+    },
+    MediaPositionSnapshot {
+        #[serde(default)]
+        position: Option<f64>,
+        #[serde(default)]
+        duration: Option<f64>,
+        #[serde(default)]
+        duration_infinite: bool,
+    },
+    MediaAdvancePosition {
+        position: f64,
+        duration: f64,
+        playback_rate: f64,
+    },
+    MediaSeekPosition {
+        percent: f64,
+        duration: f64,
+    },
+    MediaCanPip {
+        is_sharing: bool,
+        total_pip_count: u32,
+        total_pip_disabled: u32,
+        respect_pip_disabled: bool,
+    },
+    MediaCardVisible {
+        is_sharing: bool,
+        is_pip_or_fullscreen: bool,
+        selected_browser_id: i64,
+        card_browser_id: i64,
+    },
+    MediaStackLayout {
+        visible_count: usize,
+    },
+    ToolbarIsLocalDevUri {
+        #[serde(default)]
+        scheme: Option<String>,
+        #[serde(default)]
+        ascii_host: Option<String>,
+    },
+    ToolbarRelativeLuminance {
+        rgb: [f64; 3],
+    },
+    ToolbarPackColor {
+        rgb: [f64; 3],
+    },
+    ToolbarFormatBoostedColor {
+        boosted: u32,
+    },
+    ToolbarAddressParts {
+        #[serde(default)]
+        scheme: Option<String>,
+        #[serde(default)]
+        display_host: Option<String>,
+        #[serde(default)]
+        base_domain: Option<String>,
+        spec: String,
+        full_url: bool,
+    },
+    ToolbarDeveloperHostSublabel {
+        #[serde(default)]
+        host_port: Option<String>,
+        #[serde(default)]
+        host: Option<String>,
+    },
+    PortraitDetectMime {
+        header: Vec<u8>,
+    },
+    PortraitEase {
+        progress: f64,
+        ease_out: bool,
+    },
+    PortraitLerpHue {
+        from: f64,
+        to: f64,
+        progress: f64,
+    },
+    PortraitGradientColors {
+        hue: f64,
+    },
+    PortraitLayout {
+        #[serde(default)]
+        desktop_width: Option<f64>,
+        #[serde(default)]
+        desktop_height: Option<f64>,
+        screen_width: f64,
+        screen_height: f64,
+        dpr: f64,
+        snapshot_width: f64,
+        snapshot_height: f64,
+    },
+    PortraitCoverRect {
+        target_width: f64,
+        target_height: f64,
+        image_width: f64,
+        image_height: f64,
+    },
+    SyncClassifyBatch {
+        records: Vec<zen_core::sync::IncomingBatchRecord>,
+        sync_normal_tabs: bool,
+    },
+    SyncOrderFolders {
+        folders: Vec<zen_core::sync::FolderParentEdge>,
+    },
+    SyncShouldRetargetTab {
+        entries: Vec<zen_core::sync::TabEntryInput>,
+        #[serde(default)]
+        index: Option<i64>,
+        target_url: String,
+        target_title: String,
+        #[serde(default)]
+        previous_pin_url: Option<String>,
+    },
+    SyncMergeSpaceOrder {
+        current_uuids: Vec<String>,
+        layout_uuids: Vec<String>,
+    },
+    SidebarScore {
+        tokens: Vec<String>,
+        text: String,
+    },
+    SidebarMatchFolders {
+        folders: Vec<zen_core::urlbar::SidebarFolderInput>,
+        spaces: Vec<zen_core::urlbar::SidebarSpaceInput>,
+        tokens: Vec<String>,
+        max_results: i64,
+    },
+    SidebarMatchTabs {
+        tabs: Vec<zen_core::urlbar::SidebarTabInput>,
+        open_tabs_by_url: BTreeMap<String, Vec<zen_core::urlbar::OpenTabEntry>>,
+        #[serde(default)]
+        active_space: Option<String>,
+        #[serde(default)]
+        current_page: Option<String>,
+        tokens: Vec<String>,
+        max_results: usize,
+    },
 }
 
 fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'static str> {
@@ -1033,6 +1213,247 @@ fn run(req: Request, regex: impl FnMut(&str, &str) -> bool) -> Result<Value, &'s
             width,
             height,
             position.as_ref()
+        )),
+        Request::SessionBackupRecoveryOrder {
+            clean_path,
+            recovery_path,
+            prefix,
+            children,
+        } => json!(zen_core::session::backup_recovery_order(
+            &clean_path,
+            &recovery_path,
+            &prefix,
+            &children
+        )),
+        Request::SessionBackupFilename {
+            year,
+            month,
+            day,
+            hour,
+            hour_span,
+        } => json!(zen_core::session::backup_filename(
+            year, month, day, hour, hour_span
+        )),
+        Request::SessionBackupsToDelete {
+            prefix,
+            children,
+            max_backups,
+        } => json!(zen_core::session::backups_to_delete(
+            &prefix,
+            &children,
+            max_backups
+        )),
+        Request::SessionIsWindowSaveable { flags } => {
+            json!(zen_core::session::is_window_saveable(&flags))
+        }
+        Request::SessionIsNormalWindow { flags } => {
+            json!(zen_core::session::is_normal_window(&flags))
+        }
+        Request::SessionShouldRestoreOnlyPinned {
+            build_id,
+            last_build_id,
+            startup_page,
+            permanent_private_browsing,
+        } => json!(zen_core::session::should_restore_only_pinned(
+            &build_id,
+            &last_build_id,
+            startup_page,
+            permanent_private_browsing
+        )),
+        Request::SessionCollectUsedTabs { tabs } => {
+            json!(zen_core::session::collect_used_tabs(&tabs))
+        }
+        Request::SessionSelectMigrationWindowFallback {
+            has_windows,
+            closed_windows,
+        } => json!(zen_core::session::select_migration_window_fallback(
+            has_windows,
+            &closed_windows
+        )),
+        Request::SessionMigratePinLabels { pins, store_ids } => {
+            json!(zen_core::session::migrate_pin_static_labels(
+                &pins, &store_ids
+            ))
+        }
+        Request::MediaFormatTime { seconds } => {
+            json!(zen_core::media::format_seconds_to_time(seconds))
+        }
+        Request::MediaPositionSnapshot {
+            position,
+            duration,
+            duration_infinite,
+        } => json!(zen_core::media::position_snapshot(
+            position,
+            duration,
+            duration_infinite
+        )),
+        Request::MediaAdvancePosition {
+            position,
+            duration,
+            playback_rate,
+        } => json!(zen_core::media::advance_position(
+            position,
+            duration,
+            playback_rate
+        )),
+        Request::MediaSeekPosition { percent, duration } => {
+            json!(zen_core::media::seek_position(percent, duration))
+        }
+        Request::MediaCanPip {
+            is_sharing,
+            total_pip_count,
+            total_pip_disabled,
+            respect_pip_disabled,
+        } => json!(zen_core::media::can_pip(
+            is_sharing,
+            total_pip_count,
+            total_pip_disabled,
+            respect_pip_disabled
+        )),
+        Request::MediaCardVisible {
+            is_sharing,
+            is_pip_or_fullscreen,
+            selected_browser_id,
+            card_browser_id,
+        } => json!(zen_core::media::card_should_be_visible(
+            is_sharing,
+            is_pip_or_fullscreen,
+            selected_browser_id,
+            card_browser_id
+        )),
+        Request::MediaStackLayout { visible_count } => {
+            json!(zen_core::media::compute_stack_layout(visible_count))
+        }
+        Request::ToolbarIsLocalDevUri { scheme, ascii_host } => {
+            json!(zen_core::toolbar::is_local_development_uri(
+                scheme.as_deref(),
+                ascii_host.as_deref()
+            ))
+        }
+        Request::ToolbarRelativeLuminance { rgb } => {
+            json!(zen_core::toolbar::relative_luminance(rgb))
+        }
+        Request::ToolbarPackColor { rgb } => json!(zen_core::toolbar::pack_toolbar_color(rgb)),
+        Request::ToolbarFormatBoostedColor { boosted } => {
+            json!(zen_core::toolbar::format_boosted_color(boosted))
+        }
+        Request::ToolbarAddressParts {
+            scheme,
+            display_host,
+            base_domain,
+            spec,
+            full_url,
+        } => json!(zen_core::toolbar::address_parts(
+            scheme.as_deref(),
+            display_host.as_deref(),
+            base_domain.as_deref(),
+            &spec,
+            full_url
+        )),
+        Request::ToolbarDeveloperHostSublabel { host_port, host } => {
+            json!(zen_core::toolbar::developer_host_sublabel(
+                host_port.as_deref(),
+                host.as_deref()
+            ))
+        }
+        Request::PortraitDetectMime { header } => {
+            json!(zen_core::toolbar::portrait_detect_mime(&header))
+        }
+        Request::PortraitEase { progress, ease_out } => {
+            json!(zen_core::toolbar::portrait_ease(progress, ease_out))
+        }
+        Request::PortraitLerpHue { from, to, progress } => {
+            json!(zen_core::toolbar::portrait_lerp_hue(from, to, progress))
+        }
+        Request::PortraitGradientColors { hue } => {
+            json!(zen_core::toolbar::portrait_gradient_colors(hue))
+        }
+        Request::PortraitLayout {
+            desktop_width,
+            desktop_height,
+            screen_width,
+            screen_height,
+            dpr,
+            snapshot_width,
+            snapshot_height,
+        } => json!(zen_core::toolbar::portrait_layout(
+            desktop_width,
+            desktop_height,
+            screen_width,
+            screen_height,
+            dpr,
+            snapshot_width,
+            snapshot_height
+        )),
+        Request::PortraitCoverRect {
+            target_width,
+            target_height,
+            image_width,
+            image_height,
+        } => json!(zen_core::toolbar::portrait_cover_rect(
+            target_width,
+            target_height,
+            image_width,
+            image_height
+        )),
+        Request::SyncClassifyBatch {
+            records,
+            sync_normal_tabs,
+        } => json!(zen_core::sync::classify_incoming_batch(
+            &records,
+            sync_normal_tabs
+        )),
+        Request::SyncOrderFolders { folders } => {
+            json!(zen_core::sync::order_folders_parents_first(&folders))
+        }
+        Request::SyncShouldRetargetTab {
+            entries,
+            index,
+            target_url,
+            target_title,
+            previous_pin_url,
+        } => json!(zen_core::sync::should_retarget_unloaded_tab(
+            &entries,
+            index,
+            &target_url,
+            &target_title,
+            previous_pin_url.as_deref()
+        )),
+        Request::SyncMergeSpaceOrder {
+            current_uuids,
+            layout_uuids,
+        } => json!(zen_core::sync::merge_space_order(
+            &current_uuids,
+            &layout_uuids
+        )),
+        Request::SidebarScore { tokens, text } => {
+            json!(zen_core::urlbar::sidebar_score(&tokens, &text))
+        }
+        Request::SidebarMatchFolders {
+            folders,
+            spaces,
+            tokens,
+            max_results,
+        } => json!(zen_core::urlbar::sidebar_match_folders(
+            &folders,
+            &spaces,
+            &tokens,
+            max_results
+        )),
+        Request::SidebarMatchTabs {
+            tabs,
+            open_tabs_by_url,
+            active_space,
+            current_page,
+            tokens,
+            max_results,
+        } => json!(zen_core::urlbar::sidebar_match_tabs(
+            &tabs,
+            &open_tabs_by_url,
+            active_space.as_deref(),
+            current_page.as_deref(),
+            &tokens,
+            max_results
         )),
     })
 }

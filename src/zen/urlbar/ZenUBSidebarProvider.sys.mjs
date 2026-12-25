@@ -8,6 +8,7 @@ import {
 } from "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs";
 import { UrlbarShared } from "chrome://browser/content/urlbar/UrlbarShared.mjs";
 import { formatValueSync } from "resource:///modules/ZenUBGlobalActions.sys.mjs";
+import { zenRust } from "resource:///modules/ZenRust.sys.mjs";
 
 const lazy = {};
 
@@ -49,60 +50,62 @@ export class ZenUrlbarProviderSidebar extends UrlbarProvider {
       return;
     }
     const tokens = queryContext.tokens.map(t => t.lowerCaseValue);
-    const score = text => {
-      text = text.toLowerCase();
-      if (!tokens.every(token => text.includes(token))) {
-        return 0;
-      }
-      return tokens.reduce((sum, token) => sum + token.length, 0) / text.length;
-    };
-    this.#addFolders(sidebar, score, queryContext, addCallback);
-    this.#addTabs(sidebar, score, queryContext, addCallback);
+    this.#addFolders(sidebar, tokens, queryContext, addCallback);
+    this.#addTabs(sidebar, tokens, queryContext, addCallback);
   }
 
-  #addTabs(sidebar, score, queryContext, addCallback) {
+  #addTabs(sidebar, tokens, queryContext, addCallback) {
     const openTabUrls = lazy.UrlbarProviderOpenTabs.getOpenTabUrls();
+    const openTabsByUrl = {};
+    for (const [url, entries] of openTabUrls) {
+      openTabsByUrl[url] = [...entries].map(([contextId, tabGroup]) => ({
+        userContextId: Number(contextId) || 0,
+        tabGroup: tabGroup ?? null,
+      }));
+    }
     const activeSpace =
       lazy.BrowserWindowTracker.getTopWindow().gZenWorkspaces.activeWorkspace;
-    let resultsAdded = 0;
-    for (const tabData of sidebar.tabs || []) {
-      // Essentials have no space, they are part of every one of them.
-      if (!tabData.zenEssential && tabData.zenWorkspace != activeSpace) {
-        continue;
-      }
-      const entries = tabData.entries || [];
-      const entry = entries[(tabData.index || entries.length) - 1];
-      const label = tabData.zenStaticLabel || entry?.title;
-      if (typeof label !== "string" || !label || !score(label)) {
-        continue;
-      }
-      const url = entry?.url;
-      if (!url || url == queryContext.currentPage) {
-        // Don't suggest switching to the current tab.
-        continue;
-      }
-      const userContextId = tabData.userContextId || 0;
-      // The sidebar data can lag behind a navigation, only offer tabs that
-      // are still registered as open with this url.
-      const openTab = [...(openTabUrls.get(url) || [])].find(
-        ([contextId]) => contextId == userContextId
-      );
-      if (!openTab) {
-        continue;
-      }
+    const matches = zenRust("sidebarMatchTabs", {
+      tabs: (sidebar.tabs || []).map(tabData => ({
+        zenEssential: !!tabData.zenEssential,
+        zenWorkspace:
+          typeof tabData.zenWorkspace === "string"
+            ? tabData.zenWorkspace
+            : null,
+        zenStaticLabel:
+          typeof tabData.zenStaticLabel === "string"
+            ? tabData.zenStaticLabel
+            : null,
+        index: typeof tabData.index === "number" ? tabData.index : null,
+        userContextId: Number(tabData.userContextId) || 0,
+        entries: (tabData.entries || []).map(entry => ({
+          url: typeof entry?.url === "string" ? entry.url : null,
+          title: typeof entry?.title === "string" ? entry.title : null,
+        })),
+      })),
+      openTabsByUrl,
+      activeSpace: typeof activeSpace === "string" ? activeSpace : null,
+      currentPage:
+        typeof queryContext.currentPage === "string"
+          ? queryContext.currentPage
+          : null,
+      tokens,
+      maxResults: Math.max(0, queryContext.maxResults || 0),
+    });
+    for (const match of matches) {
       addCallback(
         this,
         new lazy.UrlbarResult({
           type: UrlbarShared.RESULT_TYPE.TAB_SWITCH,
           source: UrlbarShared.RESULT_SOURCE.TABS,
           payload: {
-            url,
-            title: label,
-            icon: UrlbarShared.getIconForUrl(url),
-            userContext: UrlbarUtils.getUserContextData(userContextId),
-            tabGroup: openTab[1],
+            url: match.url,
+            title: match.title,
+            icon: UrlbarShared.getIconForUrl(match.url),
+            userContext: UrlbarUtils.getUserContextData(match.userContextId),
+            tabGroup: match.tabGroup ?? undefined,
             action: lazy.UrlbarPrefs.get("secondaryActions.switchToTab")
-              ? UrlbarUtils.createTabSwitchSecondaryAction(userContextId)
+              ? UrlbarUtils.createTabSwitchSecondaryAction(match.userContextId)
               : undefined,
           },
           highlights: {
@@ -111,35 +114,28 @@ export class ZenUrlbarProviderSidebar extends UrlbarProvider {
           },
         })
       );
-      if (++resultsAdded == queryContext.maxResults) {
-        return;
-      }
     }
   }
 
-  #addFolders(sidebar, score, queryContext, addCallback) {
-    const folders = new Map(
-      (sidebar.folders || []).map(folder => [folder.id, folder])
-    );
-    const matched = [...folders.values()]
-      .filter(folder => !folder.splitViewGroup && folder.name)
-      .map(folder => ({ folder, score: score(folder.name) }))
-      .filter(match => match.score)
-      .sort((a, b) => b.score - a.score);
-    for (const match of matched) {
-      const { folder } = match;
-      const space = sidebar.spaces?.find(s => s.uuid == folder.workspaceId);
-      const path = [folder.name];
-      for (
-        let parent = folders.get(folder.parentId);
-        parent;
-        parent = folders.get(parent.parentId)
-      ) {
-        path.unshift(parent.name);
-      }
-      if (space?.name) {
-        path.unshift(space.name);
-      }
+  #addFolders(sidebar, tokens, queryContext, addCallback) {
+    const matches = zenRust("sidebarMatchFolders", {
+      folders: (sidebar.folders || []).map(folder => ({
+        id: String(folder.id),
+        name: typeof folder.name === "string" ? folder.name : null,
+        parentId: typeof folder.parentId === "string" ? folder.parentId : null,
+        workspaceId:
+          typeof folder.workspaceId === "string" ? folder.workspaceId : null,
+        userIcon: typeof folder.userIcon === "string" ? folder.userIcon : null,
+        splitViewGroup: !!folder.splitViewGroup,
+      })),
+      spaces: (sidebar.spaces || []).map(space => ({
+        uuid: String(space.uuid),
+        name: typeof space.name === "string" ? space.name : null,
+      })),
+      tokens,
+      maxResults: queryContext.maxResults || 0,
+    });
+    for (const match of matches) {
       addCallback(
         this,
         new lazy.UrlbarResult({
@@ -147,17 +143,13 @@ export class ZenUrlbarProviderSidebar extends UrlbarProvider {
           source: UrlbarShared.RESULT_SOURCE.TABS,
           payload: {
             dynamicType: DYNAMIC_TYPE_NAME,
-            zenFolderId: folder.id,
+            zenFolderId: match.id,
             titleL10n: "zen-action-open",
-            userIcon: folder.userIcon,
+            userIcon: match.userIcon ?? undefined,
             icon: "chrome://browser/skin/zen-icons/folder.svg",
-            path: path.join(" / "),
+            path: match.path,
           },
-          suggestedIndex:
-            1 +
-            Math.round(
-              (1 - Math.min(match.score, 1)) * (queryContext.maxResults - 2)
-            ),
+          suggestedIndex: match.suggestedIndex,
         })
       );
     }
